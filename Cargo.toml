@@ -1,0 +1,24 @@
+[package]
+name = "chimp-ts-micro"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+publish = false
+license = "MIT"
+description = "Single-file embedded columnar time-series store using 64-bit Gorilla Delta-of-Delta and bit-exact Chimp128 XOR compression"
+
+[lib]
+name = "chimp_ts_micro"
+path = "src/lib.rs"
+
+[[bin]]
+name = "chimp-ts-micro"
+path = "src/main.rs"
+
+[features]
+default = []
+mutants = []
+
+[dependencies]
+
+[dev-dependencies]

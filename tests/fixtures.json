@@ -1,0 +1,567 @@
+{
+  "schema_version": "1.0",
+  "project": "chimp-ts-micro",
+  "provenance": "Analytical bit-level test vectors conforming to the Binary Wire Format (Version 1) specification in README.md. Not measured runtime throughput or compression-ratio claims.",
+  "format_constants": {
+    "file_magic_ascii": "CHIMPTS1",
+    "format_version": 1,
+    "file_header_bytes": 32,
+    "block_magic_ascii": "BLK1",
+    "block_header_bytes": 72,
+    "commit_magic_ascii": "END1",
+    "block_footer_bytes": 8,
+    "crc32c_poly_reflected_hex": "0x82f63b78",
+    "chimp128_ring_size": 128,
+    "chimp128_key_bits": 14,
+    "chimp128_tz_threshold": 13,
+    "chimp128_leading_zero_table": [0, 8, 12, 16, 18, 20, 22, 24],
+    "max_ts_delta": "9223372036854775807",
+    "canonical_qnan_hex": "0x7ff8000000000000",
+    "resource_bounds": {
+      "default_block_samples": 256,
+      "max_block_samples": 65536,
+      "max_block_payload_bytes": 2097152,
+      "max_blocks_per_file": 1048576,
+      "max_file_bytes": 268435456,
+      "max_query_result_samples": 1048576,
+      "max_cli_input_bytes": 16777216,
+      "max_cli_lines": 1048576
+    }
+  },
+  "crc32c_check_vector": {
+    "id": "crc32c_rfc3720",
+    "status": "hand_derived_expectation",
+    "input_ascii": "123456789",
+    "input_hex": "313233343536373839",
+    "expected_crc32c_hex": "0xe3069283"
+  },
+  "dod_vectors": [
+    {
+      "id": "V1_dod_all_tiers_i64",
+      "status": "hand_derived_expectation",
+      "description": "Strictly monotonic i64 sequence crossing from negative pre-1970 epoch through all 6 Gorilla Delta-of-Delta tiers (T0..T5).",
+      "ts_kind": "i64",
+      "timestamps": [-1000, -990, -980, -975, -907, -775, -343, 5089, 3000010521],
+      "expected_bit_len": 225,
+      "expected_byte_len": 29,
+      "expected_zero_pad_bits": 7,
+      "expected_hex": "fffffffffffffc180a5ee7f881c259e00001388f8000000059682f0000",
+      "steps": [
+        { "i": 0, "ts": -1000, "kind": "t0_raw64", "nbits": 64, "hex": "fffffffffffffc18" },
+        { "i": 1, "ts": -990, "delta": 10, "kind": "d1_uleb128", "nbits": 8, "hex": "0a" },
+        { "i": 2, "ts": -980, "delta": 10, "dod": 0, "tier": "T0", "prefix": "0", "payload_bits": "", "nbits": 1 },
+        { "i": 3, "ts": -975, "delta": 5, "dod": -5, "tier": "T1", "prefix": "10", "payload_bits": "1111011", "nbits": 9 },
+        { "i": 4, "ts": -907, "delta": 68, "dod": 63, "tier": "T1", "prefix": "10", "payload_bits": "0111111", "nbits": 9 },
+        { "i": 5, "ts": -775, "delta": 132, "dod": 64, "tier": "T2", "prefix": "110", "payload_bits": "001000000", "nbits": 12 },
+        { "i": 6, "ts": -343, "delta": 432, "dod": 300, "tier": "T3", "prefix": "1110", "payload_bits": "000100101100", "nbits": 16 },
+        { "i": 7, "ts": 5089, "delta": 5432, "dod": 5000, "tier": "T4", "prefix": "11110", "payload_bits": "00000000000000000001001110001000", "nbits": 37 },
+        { "i": 8, "ts": 3000010521, "delta": 3000005432, "dod": 3000000000, "tier": "T5", "prefix": "11111", "payload_bits": "0000000000000000000000000000000010110010110100000101111000000000", "nbits": 69 }
+      ]
+    },
+    {
+      "id": "V2_dod_u64_boundaries",
+      "status": "hand_derived_expectation",
+      "description": "Strictly monotonic u64 timestamps above i64::MAX with 2-byte ULEB128 first delta and exact negative tier boundaries (-64, -65, -256, -257) plus positive T4 boundary (+2096).",
+      "ts_kind": "u64",
+      "timestamps_str": [
+        "9223372036854775808",
+        "9223372036854776808",
+        "9223372036854777744",
+        "9223372036854778615",
+        "9223372036854779230",
+        "9223372036854779588",
+        "9223372036854782042"
+      ],
+      "expected_bit_len": 166,
+      "expected_byte_len": 21,
+      "expected_zero_pad_bits": 2,
+      "expected_hex": "8000000000000000e807a06dfe80777ff8000020c0",
+      "steps": [
+        { "i": 0, "ts_hex": "0x8000000000000000", "kind": "t0_raw64", "nbits": 64 },
+        { "i": 1, "delta": 1000, "kind": "d1_uleb128", "nbits": 16, "hex": "e807" },
+        { "i": 2, "delta": 936, "dod": -64, "tier": "T1", "prefix": "10", "payload_bits": "1000000", "nbits": 9 },
+        { "i": 3, "delta": 871, "dod": -65, "tier": "T2", "prefix": "110", "payload_bits": "110111111", "nbits": 12 },
+        { "i": 4, "delta": 615, "dod": -256, "tier": "T2", "prefix": "110", "payload_bits": "100000000", "nbits": 12 },
+        { "i": 5, "delta": 358, "dod": -257, "tier": "T3", "prefix": "1110", "payload_bits": "111011111111", "nbits": 16 },
+        { "i": 6, "delta": 2454, "dod": 2096, "tier": "T4", "prefix": "11110", "payload_bits": "00000000000000000000100000110000", "nbits": 37 }
+      ]
+    }
+  ],
+  "chimp128_vectors": [
+    {
+      "id": "V3a_chimp128_four_cases",
+      "status": "hand_derived_expectation",
+      "description": "Five finite floats exercising all four Chimp128 cases (11, 10, 00, 01), non-adjacent ring hit (i=3 -> idx=0), stored_qlz reuse (i=2), and stored_qlz reset (i=3).",
+      "values_decimal_approx": [10.0, 10.1, 10.05, 10.0, 10.125],
+      "value_bits_hex": [
+        "0x4024000000000000",
+        "0x4024333333333333",
+        "0x402419999999999a",
+        "0x4024000000000000",
+        "0x4024400000000000"
+      ],
+      "expected_bit_len": 192,
+      "expected_byte_len": 24,
+      "expected_zero_pad_bits": 0,
+      "expected_hex": "4024000000000000e6666666666675555555555520041b09",
+      "steps": [
+        { "i": 0, "bits_hex": "0x4024000000000000", "case": "raw64", "nbits": 64 },
+        { "i": 1, "bits_hex": "0x4024333333333333", "case": "11", "ref_idx": 0, "xor_hex": "0x0000333333333333", "raw_lz": 18, "qlz_code": 4, "qlz": 18, "tz": 0, "payload_len": 46, "nbits": 51 },
+        { "i": 2, "bits_hex": "0x402419999999999a", "case": "10", "ref_idx": 1, "xor_hex": "0x00002aaaaaaaaaa9", "raw_lz": 18, "qlz": 18, "tz": 0, "payload_len": 46, "nbits": 48 },
+        { "i": 3, "bits_hex": "0x4024000000000000", "case": "00", "ref_idx": 0, "xor_hex": "0x0000000000000000", "nbits": 9 },
+        { "i": 4, "bits_hex": "0x4024400000000000", "case": "01", "ref_idx": 3, "xor_hex": "0x0000400000000000", "raw_lz": 17, "qlz_code": 3, "qlz": 16, "tz": 46, "center_len": 2, "center_bits": "01", "nbits": 20 }
+      ]
+    },
+    {
+      "id": "V3b_ieee754_special_bits",
+      "status": "hand_derived_expectation",
+      "description": "Bit-exact IEEE-754 round-trip across +0.0, -0.0, min +/-subnormal, +/-Inf, canonical qNaN, negative payload qNaN, and signaling payload sNaN, plus deterministic zone-map summary.",
+      "timestamps": [100, 101, 102, 103, 104, 105, 106, 107, 108, 109],
+      "labels": [
+        "+0.0",
+        "-0.0",
+        "+0.0",
+        "min_+subnormal",
+        "min_-subnormal",
+        "+Inf",
+        "-Inf",
+        "canonical_qNaN",
+        "neg_payload_qNaN",
+        "signaling_payload_sNaN"
+      ],
+      "value_bits_hex": [
+        "0x0000000000000000",
+        "0x8000000000000000",
+        "0x0000000000000000",
+        "0x0000000000000001",
+        "0x8000000000000001",
+        "0x7ff0000000000000",
+        "0xfff0000000000000",
+        "0x7ff8000000000000",
+        "0xfff8000000001337",
+        "0x7ff0000000000001"
+      ],
+      "expected_val_bit_len": 345,
+      "expected_val_byte_len": 44,
+      "expected_val_zero_pad_bits": 7,
+      "expected_val_hex": "0000000000000000400068100fe00000000028300d040c7ff428068606c0071000000000000266e84067ff80",
+      "expected_block_zone_map": {
+        "block_seq": 0,
+        "count": 10,
+        "block_flags": 15,
+        "min_ts": 100,
+        "max_ts": 109,
+        "min_val_hex": "0xfff0000000000000",
+        "max_val_hex": "0x7ff0000000000000",
+        "sum_hex": "0x7ff8000000000000",
+        "header_crc32c": "0x6889c745",
+        "payload_crc32c": "0xc3992eb5",
+        "block_crc32c": "0x0cf1d2c8"
+      }
+    },
+    {
+      "id": "V3c_single_neg_zero_block",
+      "status": "hand_derived_expectation",
+      "description": "Single-sample block containing -0.0 proving sign preservation in both Chimp128 payload and zone-map min_val/max_val/sum.",
+      "ts_kind": "i64",
+      "timestamps": [500],
+      "value_bits_hex": ["0x8000000000000000"],
+      "expected_ts_hex": "00000000000001f4",
+      "expected_val_hex": "8000000000000000",
+      "expected_block_zone_map": {
+        "block_seq": 0,
+        "count": 1,
+        "block_flags": 4,
+        "min_ts": 500,
+        "max_ts": 500,
+        "min_val_hex": "0x8000000000000000",
+        "max_val_hex": "0x8000000000000000",
+        "sum_hex": "0x8000000000000000",
+        "header_crc32c": "0xe09592d0",
+        "payload_crc32c": "0x8b5e3d1f",
+        "block_crc32c": "0x44a8ec6f"
+      }
+    },
+    {
+      "id": "V3d_ring_window_boundary_128_129",
+      "status": "hand_derived_expectation",
+      "description": "Synthetic generator boundary proof: distance == 128 hits ring[0] via Case 00; distance == 129 evicts v[0] after ring[0] is overwritten by v[128] and encodes via Case 10 against v[128].",
+      "distance_128": {
+        "generator": "v[0]=0x4024000000000000; v[1..=127]=0x4024000000000001+(i-1); v[128]=0x4024000000000000",
+        "count": 129,
+        "expected_bit_len": 5410,
+        "expected_byte_len": 677,
+        "expected_last_sample_case": "00",
+        "expected_last_sample_ref_idx": 0,
+        "expected_last_sample_nbits": 9,
+        "expected_payload_crc32c": "0x303c3747"
+      },
+      "distance_129": {
+        "generator": "v[0]=0x4024000000000000; v[1..=128]=0x4024000000000001+(i-1); v[129]=0x4024000000000000",
+        "count": 130,
+        "expected_bit_len": 5485,
+        "expected_byte_len": 686,
+        "expected_last_sample_case": "10",
+        "expected_last_sample_qlz": 24,
+        "expected_last_sample_nbits": 42,
+        "expected_payload_crc32c": "0x741e0e4c"
+      }
+    }
+  ],
+  "multiblock_file_vector": {
+    "id": "V4_three_block_file",
+    "status": "hand_derived_expectation",
+    "description": "Complete 355-byte single-file 3-block store with exact CRC32C framing, -0.0/+0.0 block, and zone-map pruning query matrix Q1..Q6.",
+    "file_header": {
+      "ts_kind": "i64",
+      "block_capacity": 4,
+      "max_block_payload_bytes": 2097152,
+      "header_crc32c": "0x8a5fe6bc",
+      "hex": "4348494d505453310100000004000000000020000000000000000000bce65f8a"
+    },
+    "total_bytes": 355,
+    "full_file_crc32c": "0x0a6c577a",
+    "full_file_hex": "4348494d505453310100000004000000000020000000000000000000bce65f8a424c4b31000000000400000000000000e80300000000000006040000000000000000000000002440333333333333244034333333331344400a000000160000008caba03ce59a080300000000000003e80a004024000000000000e666666666667555555555552000454e44315a5e9ce5424c4b31010000000400000004000000d007000000000000f807000000000000000000000000008000000000000035400000000000c044400b00000012000000ef267b0150c7211200000000000007d00a82808000000000000000400068108a01a5048518454e4431a1629f3a424c4b31020000000300000000000000b80b000000000000300c0000000000000000000000003e400000000000803e400000000000a056400a0000000c00000027100e41e18a95ca0000000000000bb83c00403e00000000000000205830454e44310d6a3da5",
+    "blocks": [
+      {
+        "block_seq": 0,
+        "file_offset": 32,
+        "frame_bytes": 112,
+        "count": 4,
+        "block_flags": 0,
+        "timestamps": [1000, 1010, 1020, 1030],
+        "value_bits_hex": [
+          "0x4024000000000000",
+          "0x4024333333333333",
+          "0x402419999999999a",
+          "0x4024000000000000"
+        ],
+        "min_ts": 1000,
+        "max_ts": 1030,
+        "min_val_hex": "0x4024000000000000",
+        "max_val_hex": "0x4024333333333333",
+        "sum_hex": "0x4044133333333334",
+        "ts_bit_len": 74,
+        "ts_byte_len": 10,
+        "val_bit_len": 172,
+        "val_byte_len": 22,
+        "ts_hex": "00000000000003e80a00",
+        "val_hex": "4024000000000000e666666666667555555555552000",
+        "header_crc32c": "0x3ca0ab8c",
+        "payload_crc32c": "0x03089ae5",
+        "block_crc32c": "0xe59c5e5a",
+        "header_hex": "424c4b31000000000400000000000000e80300000000000006040000000000000000000000002440333333333333244034333333331344400a000000160000008caba03ce59a0803",
+        "footer_hex": "454e44315a5e9ce5"
+      },
+      {
+        "block_seq": 1,
+        "file_offset": 144,
+        "frame_bytes": 109,
+        "count": 4,
+        "block_flags": 4,
+        "timestamps": [2000, 2010, 2025, 2040],
+        "value_bits_hex": [
+          "0x8000000000000000",
+          "0x0000000000000000",
+          "0x4034800000000000",
+          "0x4035000000000000"
+        ],
+        "min_ts": 2000,
+        "max_ts": 2040,
+        "min_val_hex": "0x8000000000000000",
+        "max_val_hex": "0x4035000000000000",
+        "sum_hex": "0x4044c00000000000",
+        "ts_bit_len": 82,
+        "ts_byte_len": 11,
+        "val_bit_len": 141,
+        "val_byte_len": 18,
+        "ts_hex": "00000000000007d00a8280",
+        "val_hex": "8000000000000000400068108a01a5048518",
+        "header_crc32c": "0x017b26ef",
+        "payload_crc32c": "0x1221c750",
+        "block_crc32c": "0x3a9f62a1",
+        "header_hex": "424c4b31010000000400000004000000d007000000000000f807000000000000000000000000008000000000000035400000000000c044400b00000012000000ef267b0150c72112",
+        "footer_hex": "454e4431a1629f3a"
+      },
+      {
+        "block_seq": 2,
+        "file_offset": 253,
+        "frame_bytes": 102,
+        "count": 3,
+        "block_flags": 0,
+        "timestamps": [3000, 3060, 3120],
+        "value_bits_hex": [
+          "0x403e000000000000",
+          "0x403e000000000000",
+          "0x403e800000000000"
+        ],
+        "min_ts": 3000,
+        "max_ts": 3120,
+        "min_val_hex": "0x403e000000000000",
+        "max_val_hex": "0x403e800000000000",
+        "sum_hex": "0x4056a00000000000",
+        "ts_bit_len": 73,
+        "ts_byte_len": 10,
+        "val_bit_len": 92,
+        "val_byte_len": 12,
+        "ts_hex": "0000000000000bb83c00",
+        "val_hex": "403e00000000000000205830",
+        "header_crc32c": "0x410e1027",
+        "payload_crc32c": "0xca958ae1",
+        "block_crc32c": "0xa53d6a0d",
+        "header_hex": "424c4b31020000000300000000000000b80b000000000000300c0000000000000000000000003e400000000000803e400000000000a056400a0000000c00000027100e41e18a95ca",
+        "footer_hex": "454e44310d6a3da5"
+      }
+    ],
+    "queries": [
+      {
+        "id": "Q1",
+        "range": [2000, 2040],
+        "scanned_blocks": [1],
+        "pruned_blocks": [0, 2],
+        "payload_bytes_read": 29,
+        "payload_bytes_skipped": 54,
+        "expected_samples": [
+          { "ts": 2000, "value_bits_hex": "0x8000000000000000" },
+          { "ts": 2010, "value_bits_hex": "0x0000000000000000" },
+          { "ts": 2025, "value_bits_hex": "0x4034800000000000" },
+          { "ts": 2040, "value_bits_hex": "0x4035000000000000" }
+        ]
+      },
+      {
+        "id": "Q2",
+        "range": [1030, 1030],
+        "scanned_blocks": [0],
+        "pruned_blocks": [1, 2],
+        "payload_bytes_read": 32,
+        "payload_bytes_skipped": 51,
+        "expected_samples": [
+          { "ts": 1030, "value_bits_hex": "0x4024000000000000" }
+        ]
+      },
+      {
+        "id": "Q3",
+        "range": [2000, 2000],
+        "scanned_blocks": [1],
+        "pruned_blocks": [0, 2],
+        "payload_bytes_read": 29,
+        "payload_bytes_skipped": 54,
+        "expected_samples": [
+          { "ts": 2000, "value_bits_hex": "0x8000000000000000" }
+        ]
+      },
+      {
+        "id": "Q4",
+        "range": [1031, 1999],
+        "scanned_blocks": [],
+        "pruned_blocks": [0, 1, 2],
+        "payload_bytes_read": 0,
+        "payload_bytes_skipped": 83,
+        "expected_samples": []
+      },
+      {
+        "id": "Q5",
+        "range": [1020, 3000],
+        "scanned_blocks": [0, 1, 2],
+        "pruned_blocks": [],
+        "payload_bytes_read": 83,
+        "payload_bytes_skipped": 0,
+        "expected_samples": [
+          { "ts": 1020, "value_bits_hex": "0x402419999999999a" },
+          { "ts": 1030, "value_bits_hex": "0x4024000000000000" },
+          { "ts": 2000, "value_bits_hex": "0x8000000000000000" },
+          { "ts": 2010, "value_bits_hex": "0x0000000000000000" },
+          { "ts": 2025, "value_bits_hex": "0x4034800000000000" },
+          { "ts": 2040, "value_bits_hex": "0x4035000000000000" },
+          { "ts": 3000, "value_bits_hex": "0x403e000000000000" }
+        ]
+      },
+      {
+        "id": "Q6",
+        "range": [5000, 4000],
+        "expected_error": "InvalidQueryRange"
+      }
+    ]
+  },
+  "negative_and_corruption_vectors": [
+    {
+      "id": "C1_torn_tail_mid_footer",
+      "status": "hand_derived_expectation",
+      "base_vector": "V4_three_block_file",
+      "mutation": "truncate_to_bytes",
+      "target_len": 352,
+      "operation": "open",
+      "expected_error": "TornTail",
+      "expected_details": { "valid_blocks": 2, "committed_offset": 253, "file_len": 352 }
+    },
+    {
+      "id": "C2_torn_tail_mid_payload",
+      "status": "hand_derived_expectation",
+      "base_vector": "V4_three_block_file",
+      "mutation": "truncate_to_bytes",
+      "target_len": 340,
+      "operation": "open",
+      "expected_error": "TornTail",
+      "expected_details": { "valid_blocks": 2, "committed_offset": 253, "file_len": 340 }
+    },
+    {
+      "id": "C3_torn_tail_partial_header",
+      "status": "hand_derived_expectation",
+      "base_vector": "V4_three_block_file",
+      "mutation": "append_hex",
+      "append_hex": "424c4b31030000000100000000000000ff",
+      "operation": "open",
+      "expected_error": "TornTail",
+      "expected_details": { "valid_blocks": 3, "committed_offset": 355, "file_len": 372 }
+    },
+    {
+      "id": "C4_header_bitflip",
+      "status": "hand_derived_expectation",
+      "base_vector": "V4_three_block_file",
+      "mutation": "xor_byte",
+      "offset": 168,
+      "xor_mask_hex": "0x01",
+      "operation": "open",
+      "expected_error": "HeaderChecksumMismatch",
+      "expected_details": { "block_seq": 1, "expected_crc32c": "0x017b26ef", "actual_crc32c": "0xdcbb33c4" }
+    },
+    {
+      "id": "C5_payload_bitflip",
+      "status": "hand_derived_expectation",
+      "base_vector": "V4_three_block_file",
+      "mutation": "xor_byte",
+      "offset": 227,
+      "xor_mask_hex": "0x01",
+      "operation": "verify_and_query",
+      "expected_verify_error": "PayloadChecksumMismatch",
+      "expected_matching_query_range": [2000, 2040],
+      "expected_matching_query_error": "PayloadChecksumMismatch",
+      "expected_pruned_query_range": [3000, 3120],
+      "expected_pruned_query_succeeds_count": 3,
+      "expected_details": { "block_seq": 1, "expected_payload_crc32c": "0x1221c750", "actual_payload_crc32c": "0x1d48c57b", "actual_block_crc32c": "0x35f6608a" }
+    },
+    {
+      "id": "C6_footer_magic_corrupt",
+      "status": "hand_derived_expectation",
+      "base_vector": "V4_three_block_file",
+      "mutation": "overwrite_ascii",
+      "offset": 347,
+      "ascii": "BAD1",
+      "operation": "open",
+      "expected_error": "InvalidFooterMagic"
+    },
+    {
+      "id": "C7_non_monotonic_ts_duplicate",
+      "status": "hand_derived_expectation",
+      "ts_kind": "i64",
+      "timestamps": [1000, 1000],
+      "operation": "encode_dod",
+      "expected_error": "NonMonotonicTimestamp"
+    },
+    {
+      "id": "C8_non_monotonic_ts_backwards",
+      "status": "hand_derived_expectation",
+      "ts_kind": "i64",
+      "timestamps": [1000, 999],
+      "operation": "encode_dod",
+      "expected_error": "NonMonotonicTimestamp"
+    },
+    {
+      "id": "C9_delta_overflow",
+      "status": "hand_derived_expectation",
+      "ts_kind": "i64",
+      "timestamps_str": ["-9223372036854775808", "9223372036854775807"],
+      "operation": "encode_dod",
+      "expected_error": "DeltaOutOfRange"
+    },
+    {
+      "id": "C10_cross_block_monotonicity",
+      "status": "hand_derived_expectation",
+      "description": "Appending Block 1 with min_ts == 1030 after Block 0 max_ts == 1030 must be rejected.",
+      "prev_block_max_ts": 1030,
+      "next_block_timestamps": [1030, 1040],
+      "operation": "append_block",
+      "expected_error": "NonMonotonicTimestamp"
+    },
+    {
+      "id": "C11a_noncanonical_dod_t1_zero",
+      "status": "hand_derived_expectation",
+      "description": "DoD stream encoding dod=0 inside Tier T1 (10 0000000) instead of T0 (0).",
+      "ts_kind": "i64",
+      "count": 3,
+      "raw_hex": "00000000000003e80a8000",
+      "operation": "decode_dod",
+      "expected_error": "NonCanonicalEncoding"
+    },
+    {
+      "id": "C11b_nonzero_padding",
+      "status": "hand_derived_expectation",
+      "description": "Valid 3-sample DoD stream with trailing LSB padding bit set to 1.",
+      "ts_kind": "i64",
+      "count": 3,
+      "raw_hex": "00000000000003e80a01",
+      "operation": "decode_dod",
+      "expected_error": "NonZeroPaddingBits"
+    },
+    {
+      "id": "C12_ring_idx_oob",
+      "status": "hand_derived_expectation",
+      "description": "Chimp128 2-sample stream where sample i=1 emits Case 00 with idx=5 (>= i when i < 128).",
+      "count": 2,
+      "raw_hex": "40240000000000000280",
+      "operation": "decode_chimp128",
+      "expected_error": "InvalidRingIndex"
+    },
+    {
+      "id": "C13_oversized_claim_header",
+      "status": "hand_derived_expectation",
+      "description": "Valid-CRC 72-byte block header claiming count=1 with ts_byte_len=2000000 (> worst_ts_bytes(1)=8).",
+      "raw_header_hex": "424c4b31000000000100000000000000e803000000000000e80300000000000000000000000024400000000000002440000000000000244080841e000800000005e500ce00000000",
+      "header_crc32c": "0xce00e505",
+      "operation": "parse_block_header",
+      "expected_error": "PayloadLengthOutOfBounds"
+    },
+    {
+      "id": "C14_i64_overflow_decode",
+      "status": "hand_derived_expectation",
+      "description": "Malicious DoD stream with t0 = i64::MAX - 5 (9223372036854775802) and d1 = 10.",
+      "ts_kind": "i64",
+      "count": 2,
+      "raw_hex": "7ffffffffffffffa0a",
+      "operation": "decode_dod",
+      "expected_error": "TimestampOverflow"
+    }
+  ],
+  "red_green_discriminators": [
+    {
+      "id": "D1",
+      "mutant": "Use f64 == equality or normalize -0.0 to +0.0",
+      "must_fail_fixtures": ["V3b_ieee754_special_bits", "V3c_single_neg_zero_block", "V4_three_block_file:Q3"]
+    },
+    {
+      "id": "D2",
+      "mutant": "Zone-map pruning off-by-one (max_ts <= t0 || min_ts >= t1)",
+      "must_fail_fixtures": ["V4_three_block_file:Q2", "V4_three_block_file:Q3"]
+    },
+    {
+      "id": "D3",
+      "mutant": "Decode all blocks and filter afterward (fake pruning)",
+      "must_fail_fixtures": ["V4_three_block_file:Q1", "V4_three_block_file:Q4", "C5_payload_bitflip"]
+    },
+    {
+      "id": "D4",
+      "mutant": "Silently ignore trailing partial bytes in open()",
+      "must_fail_fixtures": ["C1_torn_tail_mid_footer", "C2_torn_tail_mid_payload", "C3_torn_tail_partial_header"]
+    },
+    {
+      "id": "D5",
+      "mutant": "Ring window off-by-one (i - cand < 128 or <= 129)",
+      "must_fail_fixtures": ["V3d_ring_window_boundary_128_129"]
+    },
+    {
+      "id": "D6",
+      "mutant": "Unchecked wrapping timestamp delta or addition",
+      "must_fail_fixtures": ["C9_delta_overflow", "C14_i64_overflow_decode"]
+    }
+  ]
+}
