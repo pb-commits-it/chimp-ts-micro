@@ -3,7 +3,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use crate::chimp128::{decode_chimp128, encode_chimp128};
+use crate::chimp128::{
+    decode_chimp128_with_workspace, encode_chimp128_with_workspace, SuffixIndexWorkspace,
+};
 use crate::crc32c::{crc32c, Crc32cHasher};
 use crate::dod::{decode_dod, encode_dod};
 use crate::error::Error;
@@ -63,6 +65,7 @@ pub struct StoreWriter<W: SyncWrite = File> {
     prev_max_ts: Option<Timestamp>,
     committed_offset: u64,
     poisoned: bool,
+    workspace: SuffixIndexWorkspace,
 }
 
 impl StoreWriter<File> {
@@ -98,6 +101,7 @@ impl StoreWriter<File> {
             prev_max_ts: None,
             committed_offset: FILE_HEADER_BYTES as u64,
             poisoned: false,
+            workspace: SuffixIndexWorkspace::new(),
         })
     }
 
@@ -121,6 +125,7 @@ impl StoreWriter<File> {
             prev_max_ts,
             committed_offset,
             poisoned: false,
+            workspace: SuffixIndexWorkspace::new(),
         })
     }
 }
@@ -141,6 +146,7 @@ impl<W: SyncWrite> StoreWriter<W> {
             prev_max_ts,
             committed_offset,
             poisoned: false,
+            workspace: SuffixIndexWorkspace::new(),
         }
     }
 
@@ -214,7 +220,7 @@ impl<W: SyncWrite> StoreWriter<W> {
             let val_slice: Vec<u64> = chunk.iter().map(|s| s.value_bits).collect();
 
             let ts_bytes = encode_dod(ts_kind, &ts_slice)?;
-            let val_bytes = encode_chimp128(&val_slice)?;
+            let val_bytes = encode_chimp128_with_workspace(&val_slice, &mut self.workspace)?;
 
             let ts_byte_len =
                 u32::try_from(ts_bytes.len()).map_err(|_| Error::ResourceLimitExceeded {
@@ -349,6 +355,7 @@ pub struct StoreReader<R: Read + Seek> {
     headers: Vec<BlockHeader>,
     entries: Vec<BlockDirectoryEntry>,
     ts_index: TimestampIndex,
+    workspace: SuffixIndexWorkspace,
 }
 
 impl<R: Read + Seek> StoreReader<R> {
@@ -547,6 +554,7 @@ impl<R: Read + Seek> StoreReader<R> {
             headers,
             entries,
             ts_index,
+            workspace: SuffixIndexWorkspace::new(),
         })
     }
 
@@ -867,7 +875,7 @@ impl<R: Read + Seek> StoreReader<R> {
         let val_slice = &payload[ts_len..payload_len];
 
         let timestamps = decode_dod(self.file_header.ts_kind, ts_slice, hdr.count)?;
-        let values = decode_chimp128(val_slice, hdr.count)?;
+        let values = decode_chimp128_with_workspace(val_slice, hdr.count, &mut self.workspace)?;
 
         // Verify decoded endpoints and recomputed zone-map match the stored block header.
         if timestamps[0] != hdr.min_ts {

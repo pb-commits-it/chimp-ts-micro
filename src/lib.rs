@@ -16,12 +16,13 @@ mod error;
 mod format;
 mod gorilla;
 mod patas;
+pub mod reference;
 mod store;
 mod stream;
 
 pub use crate::benchmark::{
     generate_dataset, run_comparative_benchmark, BenchConfig, BenchDatasetKind, BenchmarkReport,
-    CodecMetric, DatasetBenchResult, MAX_BENCH_ITERATIONS, MAX_BENCH_SAMPLES,
+    CodecMetric, DatasetBenchResult, FastPathComparison, MAX_BENCH_ITERATIONS, MAX_BENCH_SAMPLES,
 };
 pub use crate::chimp128::{decode_chimp128, encode_chimp128};
 pub use crate::crc32c::crc32c;

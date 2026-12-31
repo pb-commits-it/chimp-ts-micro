@@ -1,9 +1,16 @@
 use std::hint::black_box;
 use std::time::Instant;
 
+use crate::chimp128::SuffixIndexWorkspace;
+use crate::crc32c::crc32c;
 use crate::dod::{decode_dod, encode_dod};
 use crate::error::Error;
 use crate::format::{SampleBits, Timestamp, TsKind, MAX_BLOCK_SAMPLES};
+use crate::reference::{
+    crc32c_scalar, decode_chimp128_scalar, decode_dod_scalar, decode_gorilla_scalar,
+    decode_patas_scalar, encode_chimp128_scalar, encode_dod_scalar, encode_gorilla_scalar,
+    encode_patas_scalar,
+};
 use crate::stream::{StreamCodecId, StreamEncoder};
 
 pub const MAX_BENCH_SAMPLES: usize = 262_144;
@@ -99,6 +106,18 @@ pub struct DatasetBenchResult {
     pub metrics: Vec<CodecMetric>,
 }
 
+/// Scalar-vs-fast-path throughput comparison for a single codec or primitive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FastPathComparison {
+    pub name: &'static str,
+    pub scalar_encode_ns: u64,
+    pub fast_encode_ns: u64,
+    pub scalar_decode_ns: u64,
+    pub fast_decode_ns: u64,
+    pub encode_speedup: f64,
+    pub decode_speedup: f64,
+}
+
 /// Full offline comparative benchmark report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BenchmarkReport {
@@ -106,6 +125,7 @@ pub struct BenchmarkReport {
     pub block_capacity: u32,
     pub iterations: u32,
     pub results: Vec<DatasetBenchResult>,
+    pub fast_path: Vec<FastPathComparison>,
 }
 
 struct SplitMix64 {
@@ -359,7 +379,8 @@ pub fn run_comparative_benchmark(config: &BenchConfig) -> Result<BenchmarkReport
             stream_enc.push_batch(&samples)?;
             let (_stream_buf, stream_stats) = stream_enc.finish()?;
 
-            // Encode benchmark across iterations, capturing encoded blocks for decode benchmark.
+            // Encode benchmark across iterations reusing SuffixIndexWorkspace, capturing blocks.
+            let mut ws = SuffixIndexWorkspace::new();
             let mut encoded_blocks: Vec<Vec<u8>> = Vec::with_capacity(val_blocks.len());
             let t_enc = Instant::now();
             for iter_idx in 0..config.iterations {
@@ -367,7 +388,7 @@ pub fn run_comparative_benchmark(config: &BenchConfig) -> Result<BenchmarkReport
                     encoded_blocks.clear();
                 }
                 for vb in &val_blocks {
-                    let bytes = codec.encode_values(black_box(vb))?;
+                    let bytes = codec.encode_values_with_workspace(black_box(vb), &mut ws)?;
                     let bytes = black_box(bytes);
                     if iter_idx == 0 {
                         encoded_blocks.push(bytes);
@@ -381,7 +402,7 @@ pub fn run_comparative_benchmark(config: &BenchConfig) -> Result<BenchmarkReport
 
             // Verify bit-exact round-trip before timing decode iterations.
             for (enc, orig) in encoded_blocks.iter().zip(val_blocks.iter()) {
-                let dec = codec.decode_values(enc, orig.len() as u32)?;
+                let dec = codec.decode_values_with_workspace(enc, orig.len() as u32, &mut ws)?;
                 if dec != *orig {
                     return Err(Error::NonCanonicalEncoding {
                         detail: "benchmark float64 codec round-trip mismatch",
@@ -392,7 +413,11 @@ pub fn run_comparative_benchmark(config: &BenchConfig) -> Result<BenchmarkReport
             let t_dec = Instant::now();
             for _ in 0..config.iterations {
                 for (enc, orig) in encoded_blocks.iter().zip(val_blocks.iter()) {
-                    let dec = codec.decode_values(black_box(enc), orig.len() as u32)?;
+                    let dec = codec.decode_values_with_workspace(
+                        black_box(enc),
+                        orig.len() as u32,
+                        &mut ws,
+                    )?;
                     black_box(dec);
                 }
             }
@@ -434,10 +459,214 @@ pub fn run_comparative_benchmark(config: &BenchConfig) -> Result<BenchmarkReport
         });
     }
 
+    // Measure scalar-vs-fast-path comparison on the first configured dataset.
+    let fast_path = measure_fast_path_comparison(
+        config.datasets[0],
+        config.sample_count,
+        config.block_capacity,
+        config.iterations,
+    )?;
+
     Ok(BenchmarkReport {
         sample_count: config.sample_count,
         block_capacity: config.block_capacity,
         iterations: config.iterations,
         results,
+        fast_path,
     })
+}
+
+fn measure_fast_path_comparison(
+    dataset: BenchDatasetKind,
+    sample_count: usize,
+    block_capacity: u32,
+    iterations: u32,
+) -> Result<Vec<FastPathComparison>, Error> {
+    let samples = generate_dataset(dataset, sample_count)?;
+    let cap = block_capacity as usize;
+    let ts_blocks: Vec<Vec<Timestamp>> = samples
+        .chunks(cap)
+        .map(|c| c.iter().map(|s| s.ts).collect())
+        .collect();
+    let val_blocks: Vec<Vec<u64>> = samples
+        .chunks(cap)
+        .map(|c| c.iter().map(|s| s.value_bits).collect())
+        .collect();
+
+    let mut out = Vec::with_capacity(5);
+    let iters = u64::from(iterations);
+
+    // 1. DoD scalar vs fast path.
+    let mut dod_encoded: Vec<Vec<u8>> = Vec::with_capacity(ts_blocks.len());
+    let t = Instant::now();
+    for iter_idx in 0..iterations {
+        if iter_idx == 0 {
+            dod_encoded.clear();
+        }
+        for tb in &ts_blocks {
+            let b = black_box(encode_dod_scalar(TsKind::I64, black_box(tb))?);
+            if iter_idx == 0 {
+                dod_encoded.push(b);
+            }
+        }
+    }
+    let scalar_enc_ns = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+    let t = Instant::now();
+    for iter_idx in 0..iterations {
+        for (bi, tb) in ts_blocks.iter().enumerate() {
+            let b = black_box(encode_dod(TsKind::I64, black_box(tb))?);
+            if iter_idx == 0 && b != dod_encoded[bi] {
+                return Err(Error::NonCanonicalEncoding {
+                    detail: "DoD fast path diverged from scalar reference",
+                });
+            }
+        }
+    }
+    let fast_enc_ns = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+    let t = Instant::now();
+    for _ in 0..iterations {
+        for (enc, orig) in dod_encoded.iter().zip(ts_blocks.iter()) {
+            black_box(decode_dod_scalar(
+                TsKind::I64,
+                black_box(enc),
+                orig.len() as u32,
+            )?);
+        }
+    }
+    let scalar_dec_ns = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+    let t = Instant::now();
+    for _ in 0..iterations {
+        for (enc, orig) in dod_encoded.iter().zip(ts_blocks.iter()) {
+            black_box(decode_dod(TsKind::I64, black_box(enc), orig.len() as u32)?);
+        }
+    }
+    let fast_dec_ns = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+    out.push(FastPathComparison {
+        name: "dod",
+        scalar_encode_ns: scalar_enc_ns,
+        fast_encode_ns: fast_enc_ns,
+        scalar_decode_ns: scalar_dec_ns,
+        fast_decode_ns: fast_dec_ns,
+        encode_speedup: (scalar_enc_ns as f64) / (fast_enc_ns as f64),
+        decode_speedup: (scalar_dec_ns as f64) / (fast_dec_ns as f64),
+    });
+
+    // 2..4. Gorilla, Chimp128, Patas scalar vs fast path (reusable workspace).
+    let mut ws = SuffixIndexWorkspace::new();
+    for codec in [
+        StreamCodecId::Gorilla,
+        StreamCodecId::Chimp128,
+        StreamCodecId::Patas,
+    ] {
+        let mut scalar_encoded: Vec<Vec<u8>> = Vec::with_capacity(val_blocks.len());
+        let t = Instant::now();
+        for iter_idx in 0..iterations {
+            if iter_idx == 0 {
+                scalar_encoded.clear();
+            }
+            for vb in &val_blocks {
+                let b = match codec {
+                    StreamCodecId::Gorilla => encode_gorilla_scalar(black_box(vb))?,
+                    StreamCodecId::Chimp128 => encode_chimp128_scalar(black_box(vb))?,
+                    StreamCodecId::Patas => encode_patas_scalar(black_box(vb))?,
+                };
+                let b = black_box(b);
+                if iter_idx == 0 {
+                    scalar_encoded.push(b);
+                }
+            }
+        }
+        let s_enc = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+        let t = Instant::now();
+        for iter_idx in 0..iterations {
+            for (bi, vb) in val_blocks.iter().enumerate() {
+                let b = black_box(codec.encode_values_with_workspace(black_box(vb), &mut ws)?);
+                if iter_idx == 0 && b != scalar_encoded[bi] {
+                    return Err(Error::NonCanonicalEncoding {
+                        detail: "float64 codec fast path diverged from scalar reference",
+                    });
+                }
+            }
+        }
+        let f_enc = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+        let t = Instant::now();
+        for _ in 0..iterations {
+            for (enc, orig) in scalar_encoded.iter().zip(val_blocks.iter()) {
+                let dec = match codec {
+                    StreamCodecId::Gorilla => {
+                        decode_gorilla_scalar(black_box(enc), orig.len() as u32)?
+                    }
+                    StreamCodecId::Chimp128 => {
+                        decode_chimp128_scalar(black_box(enc), orig.len() as u32)?
+                    }
+                    StreamCodecId::Patas => decode_patas_scalar(black_box(enc), orig.len() as u32)?,
+                };
+                black_box(dec);
+            }
+        }
+        let s_dec = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+        let t = Instant::now();
+        for _ in 0..iterations {
+            for (enc, orig) in scalar_encoded.iter().zip(val_blocks.iter()) {
+                black_box(codec.decode_values_with_workspace(
+                    black_box(enc),
+                    orig.len() as u32,
+                    &mut ws,
+                )?);
+            }
+        }
+        let f_dec = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+        out.push(FastPathComparison {
+            name: codec.as_str(),
+            scalar_encode_ns: s_enc,
+            fast_encode_ns: f_enc,
+            scalar_decode_ns: s_dec,
+            fast_decode_ns: f_dec,
+            encode_speedup: (s_enc as f64) / (f_enc as f64),
+            decode_speedup: (s_dec as f64) / (f_dec as f64),
+        });
+    }
+
+    // 5. CRC-32C scalar vs Slicing-by-8 over raw sample bytes.
+    let mut raw_bytes = Vec::with_capacity(samples.len() * 8);
+    for s in &samples {
+        raw_bytes.extend_from_slice(&s.value_bits.to_le_bytes());
+    }
+    let t = Instant::now();
+    let mut s_crc = 0u32;
+    for _ in 0..iterations {
+        s_crc = black_box(crc32c_scalar(black_box(&raw_bytes)));
+    }
+    let s_crc_ns = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+
+    let t = Instant::now();
+    let mut f_crc = 0u32;
+    for _ in 0..iterations {
+        f_crc = black_box(crc32c(black_box(&raw_bytes)));
+    }
+    let f_crc_ns = (t.elapsed().as_nanos().max(1) as u64 / iters).max(1);
+    if s_crc != f_crc {
+        return Err(Error::NonCanonicalEncoding {
+            detail: "Slicing-by-8 CRC-32C diverged from scalar reference",
+        });
+    }
+    let crc_speedup = (s_crc_ns as f64) / (f_crc_ns as f64);
+    out.push(FastPathComparison {
+        name: "crc32c",
+        scalar_encode_ns: s_crc_ns,
+        fast_encode_ns: f_crc_ns,
+        scalar_decode_ns: s_crc_ns,
+        fast_decode_ns: f_crc_ns,
+        encode_speedup: crc_speedup,
+        decode_speedup: crc_speedup,
+    });
+
+    Ok(out)
 }

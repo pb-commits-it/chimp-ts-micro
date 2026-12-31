@@ -1,9 +1,9 @@
+use crate::chimp128::SuffixIndexWorkspace;
 use crate::error::Error;
 use crate::format::MAX_BLOCK_SAMPLES;
 
 const RING_SIZE: usize = 128;
 const RING_MASK: usize = RING_SIZE - 1;
-const KEY_TABLE_SIZE: usize = 16_384;
 const KEY_MASK: u64 = 0x3FFF;
 
 /// Encodes `1..=MAX_BLOCK_SAMPLES` IEEE-754 float64 values (as raw `u64` bit patterns)
@@ -17,6 +17,14 @@ const KEY_MASK: u64 = 0x3FFF;
 /// - `bits[8..6]`: `code` (`0..=7`: `0` with `tz == 63` => exact match 0 B; `0` with `tz in 0..=7` => 8 B; `1..=7` => `code` B)
 /// - `bits[5..0]`: `tz` (`0..=63`)
 pub fn encode_patas(values: &[u64]) -> Result<Vec<u8>, Error> {
+    let mut ws = SuffixIndexWorkspace::new();
+    encode_patas_with_workspace(values, &mut ws)
+}
+
+pub(crate) fn encode_patas_with_workspace(
+    values: &[u64],
+    ws: &mut SuffixIndexWorkspace,
+) -> Result<Vec<u8>, Error> {
     if values.is_empty() {
         return Err(Error::EmptyInput);
     }
@@ -34,10 +42,11 @@ pub fn encode_patas(values: &[u64]) -> Result<Vec<u8>, Error> {
         return Ok(v0.to_be_bytes().to_vec());
     }
 
+    ws.begin_block();
+
     let mut ring = [0u64; RING_SIZE];
-    let mut indices = vec![u32::MAX; KEY_TABLE_SIZE];
     ring[0] = v0;
-    indices[(v0 & KEY_MASK) as usize] = 0;
+    ws.insert((v0 & KEY_MASK) as usize, 0);
 
     let meta_len = 2 * (n - 1);
     let mut out = Vec::with_capacity(8 + meta_len + (n - 1) * 4);
@@ -46,12 +55,9 @@ pub fn encode_patas(values: &[u64]) -> Result<Vec<u8>, Error> {
 
     for (i, &vi) in values.iter().enumerate().skip(1) {
         let key = (vi & KEY_MASK) as usize;
-        let cand = indices[key];
-        let in_window = cand != u32::MAX && (i - (cand as usize)) <= RING_SIZE;
-        let ref_slot = if in_window {
-            (cand as usize) & RING_MASK
-        } else {
-            (i - 1) & RING_MASK
+        let ref_slot = match ws.get(key) {
+            Some(cand) if (i - (cand as usize)) <= RING_SIZE => (cand as usize) & RING_MASK,
+            _ => (i - 1) & RING_MASK,
         };
 
         let xor = vi ^ ring[ref_slot];
@@ -76,21 +82,23 @@ pub fn encode_patas(values: &[u64]) -> Result<Vec<u8>, Error> {
         out[moff..moff + 2].copy_from_slice(&meta.to_le_bytes());
 
         ring[i & RING_MASK] = vi;
-        indices[key] = i as u32;
+        ws.insert(key, i as u32);
     }
 
     Ok(out)
 }
 
 /// Decodes a canonical byte-aligned Patas XOR block of exactly `count` IEEE-754 `u64` bit patterns.
-///
-/// Mirrors the 16,384-entry 14-bit suffix table and enforces full canonical bijectivity:
-/// - OOB ring index (`ref_slot >= i` when `i < 128`) -> `Error::InvalidRingIndex`
-/// - `ref_slot` disagreeing with mirrored 14-bit suffix table -> `Error::NonCanonicalEncoding`
-/// - Reserved `(code == 0, tz in 8..=62)`, even `shifted_xor`, zero top byte, shift overflow -> `Error::NonCanonicalEncoding`
-/// - Truncated metadata or packed data -> `Error::UnexpectedEof`
-/// - Trailing unconsumed bytes -> `Error::NonCanonicalEncoding`
 pub fn decode_patas(bytes: &[u8], count: u32) -> Result<Vec<u64>, Error> {
+    let mut ws = SuffixIndexWorkspace::new();
+    decode_patas_with_workspace(bytes, count, &mut ws)
+}
+
+pub(crate) fn decode_patas_with_workspace(
+    bytes: &[u8],
+    count: u32,
+    ws: &mut SuffixIndexWorkspace,
+) -> Result<Vec<u64>, Error> {
     if count == 0 {
         return Err(Error::EmptyInput);
     }
@@ -109,15 +117,16 @@ pub fn decode_patas(bytes: &[u8], count: u32) -> Result<Vec<u64>, Error> {
         return Err(Error::UnexpectedEof);
     }
 
+    ws.begin_block();
+
     let v0 = u64::from_be_bytes([
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
     ]);
     let mut ring = [0u64; RING_SIZE];
-    let mut indices = vec![u32::MAX; KEY_TABLE_SIZE];
     let mut out = Vec::with_capacity(n);
 
     ring[0] = v0;
-    indices[(v0 & KEY_MASK) as usize] = 0;
+    ws.insert((v0 & KEY_MASK) as usize, 0);
     out.push(v0);
 
     let mut data_pos = data_start;
@@ -181,13 +190,10 @@ pub fn decode_patas(bytes: &[u8], count: u32) -> Result<Vec<u64>, Error> {
 
         let val = ring[ref_slot as usize] ^ xor;
         let key = (val & KEY_MASK) as usize;
-        let expected_cand = indices[key];
-        let expected_slot =
-            if expected_cand != u32::MAX && (i - (expected_cand as usize)) <= RING_SIZE {
-                (expected_cand as usize) & RING_MASK
-            } else {
-                (i - 1) & RING_MASK
-            };
+        let expected_slot = match ws.get(key) {
+            Some(cand) if (i - (cand as usize)) <= RING_SIZE => (cand as usize) & RING_MASK,
+            _ => (i - 1) & RING_MASK,
+        };
         if (ref_slot as usize) != expected_slot {
             return Err(Error::NonCanonicalEncoding {
                 detail: "patas ref_slot disagrees with canonical 14-bit suffix table",
@@ -195,7 +201,7 @@ pub fn decode_patas(bytes: &[u8], count: u32) -> Result<Vec<u64>, Error> {
         }
 
         ring[i & RING_MASK] = val;
-        indices[key] = i as u32;
+        ws.insert(key, i as u32);
         out.push(val);
     }
 

@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
-use crate::chimp128::{decode_chimp128, encode_chimp128};
+use crate::chimp128::{
+    decode_chimp128_with_workspace, encode_chimp128_with_workspace, SuffixIndexWorkspace,
+};
 use crate::crc32c::{crc32c, Crc32cHasher};
 use crate::dod::{decode_dod, encode_dod};
 use crate::error::Error;
@@ -18,7 +20,7 @@ use crate::format::{
     STREAM_INDEX_MAGIC, STREAM_INDEX_OVERHEAD_BYTES, STREAM_MAGIC,
 };
 use crate::gorilla::{decode_gorilla, encode_gorilla};
-use crate::patas::{decode_patas, encode_patas};
+use crate::patas::{decode_patas_with_workspace, encode_patas_with_workspace};
 use crate::store::QueryStats;
 
 /// Minimum byte length of a valid sealed `CHIMPSF2` container (empty 0-block stream):
@@ -68,19 +70,28 @@ impl StreamCodecId {
         }
     }
 
-    pub(crate) fn encode_values(self, values: &[u64]) -> Result<Vec<u8>, Error> {
+    pub(crate) fn encode_values_with_workspace(
+        self,
+        values: &[u64],
+        ws: &mut SuffixIndexWorkspace,
+    ) -> Result<Vec<u8>, Error> {
         match self {
-            StreamCodecId::Chimp128 => encode_chimp128(values),
+            StreamCodecId::Chimp128 => encode_chimp128_with_workspace(values, ws),
             StreamCodecId::Gorilla => encode_gorilla(values),
-            StreamCodecId::Patas => encode_patas(values),
+            StreamCodecId::Patas => encode_patas_with_workspace(values, ws),
         }
     }
 
-    pub(crate) fn decode_values(self, bytes: &[u8], count: u32) -> Result<Vec<u64>, Error> {
+    pub(crate) fn decode_values_with_workspace(
+        self,
+        bytes: &[u8],
+        count: u32,
+        ws: &mut SuffixIndexWorkspace,
+    ) -> Result<Vec<u64>, Error> {
         match self {
-            StreamCodecId::Chimp128 => decode_chimp128(bytes, count),
+            StreamCodecId::Chimp128 => decode_chimp128_with_workspace(bytes, count, ws),
             StreamCodecId::Gorilla => decode_gorilla(bytes, count),
-            StreamCodecId::Patas => decode_patas(bytes, count),
+            StreamCodecId::Patas => decode_patas_with_workspace(bytes, count, ws),
         }
     }
 }
@@ -461,13 +472,14 @@ fn encode_stream_block_frame(
     block_seq: u32,
     file_offset: u64,
     samples: &[SampleBits],
+    ws: &mut SuffixIndexWorkspace,
 ) -> Result<(Vec<u8>, StreamIndexEntry, BlockHeader), Error> {
     debug_assert!(!samples.is_empty());
     let ts_slice: Vec<Timestamp> = samples.iter().map(|s| s.ts).collect();
     let val_slice: Vec<u64> = samples.iter().map(|s| s.value_bits).collect();
 
     let ts_bytes = encode_dod(header.ts_kind, &ts_slice)?;
-    let val_bytes = header.codec.encode_values(&val_slice)?;
+    let val_bytes = header.codec.encode_values_with_workspace(&val_slice, ws)?;
 
     let ts_byte_len = u32::try_from(ts_bytes.len()).map_err(|_| Error::ResourceLimitExceeded {
         limit: "MAX_BLOCK_PAYLOAD_BYTES",
@@ -588,6 +600,7 @@ pub struct StreamEncoder<W: Write> {
     samples_written: u64,
     payload_bytes_written: u64,
     poisoned: bool,
+    workspace: SuffixIndexWorkspace,
 }
 
 impl<W: Write> StreamEncoder<W> {
@@ -611,6 +624,7 @@ impl<W: Write> StreamEncoder<W> {
             samples_written: 0,
             payload_bytes_written: 0,
             poisoned: false,
+            workspace: SuffixIndexWorkspace::new(),
         })
     }
 
@@ -728,8 +742,13 @@ impl<W: Write> StreamEncoder<W> {
             first_block.extend_from_slice(&samples[..need_from_samples]);
             sample_cursor = need_from_samples;
 
-            let (frame, entry, _hdr) =
-                encode_stream_block_frame(&self.header, running_seq, running_offset, &first_block)?;
+            let (frame, entry, _hdr) = encode_stream_block_frame(
+                &self.header,
+                running_seq,
+                running_offset,
+                &first_block,
+                &mut self.workspace,
+            )?;
             running_offset = running_offset.checked_add(frame.len() as u64).ok_or(
                 Error::ResourceLimitExceeded {
                     limit: "MAX_STREAM_BYTES",
@@ -743,8 +762,13 @@ impl<W: Write> StreamEncoder<W> {
             while samples.len() - sample_cursor >= cap {
                 let chunk = &samples[sample_cursor..sample_cursor + cap];
                 sample_cursor += cap;
-                let (frame, entry, _hdr) =
-                    encode_stream_block_frame(&self.header, running_seq, running_offset, chunk)?;
+                let (frame, entry, _hdr) = encode_stream_block_frame(
+                    &self.header,
+                    running_seq,
+                    running_offset,
+                    chunk,
+                    &mut self.workspace,
+                )?;
                 running_offset = running_offset.checked_add(frame.len() as u64).ok_or(
                     Error::ResourceLimitExceeded {
                         limit: "MAX_STREAM_BYTES",
@@ -834,8 +858,13 @@ impl<W: Write> StreamEncoder<W> {
         }
 
         let block_seq = self.entries.len() as u32;
-        let (frame, entry, hdr) =
-            encode_stream_block_frame(&self.header, block_seq, self.current_offset, &self.pending)?;
+        let (frame, entry, hdr) = encode_stream_block_frame(
+            &self.header,
+            block_seq,
+            self.current_offset,
+            &self.pending,
+            &mut self.workspace,
+        )?;
         let next_offset = self.current_offset.checked_add(frame.len() as u64).ok_or(
             Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
@@ -1201,6 +1230,7 @@ fn verify_and_decode_block_frame(
     expected_seq: u32,
     file_offset: u64,
     indexed_entry: Option<&StreamIndexEntry>,
+    ws: &mut SuffixIndexWorkspace,
 ) -> Result<(BlockHeader, u32, Vec<SampleBits>), Error> {
     if frame_buf.len() < BLOCK_HEADER_BYTES + BLOCK_FOOTER_BYTES {
         return Err(Error::TruncatedStream {
@@ -1300,7 +1330,9 @@ fn verify_and_decode_block_frame(
     let val_slice = &payload[ts_len..payload_len];
 
     let timestamps = decode_dod(header.ts_kind, ts_slice, hdr.count)?;
-    let values = header.codec.decode_values(val_slice, hdr.count)?;
+    let values = header
+        .codec
+        .decode_values_with_workspace(val_slice, hdr.count, ws)?;
 
     if timestamps[0] != hdr.min_ts {
         return Err(Error::ZoneMapMismatch {
@@ -1369,6 +1401,7 @@ pub struct StreamReader<R: Read + Seek> {
     file_len: u64,
     entries: Vec<StreamIndexEntry>,
     ts_index: TimestampIndex,
+    workspace: SuffixIndexWorkspace,
 }
 
 impl<R: Read + Seek> StreamReader<R> {
@@ -1466,6 +1499,7 @@ impl<R: Read + Seek> StreamReader<R> {
             file_len,
             entries,
             ts_index,
+            workspace: SuffixIndexWorkspace::new(),
         })
     }
 
@@ -1683,6 +1717,7 @@ impl<R: Read + Seek> StreamReader<R> {
             entry.block_seq,
             entry.file_offset,
             Some(&entry),
+            &mut self.workspace,
         )?;
         Ok(samples)
     }
@@ -1780,6 +1815,7 @@ pub struct StreamDecoder<R: Read> {
     payload_bytes_verified: u64,
     finished: bool,
     report: Option<StreamVerifyReport>,
+    workspace: SuffixIndexWorkspace,
 }
 
 impl<R: Read> StreamDecoder<R> {
@@ -1822,6 +1858,7 @@ impl<R: Read> StreamDecoder<R> {
             payload_bytes_verified: 0,
             finished: false,
             report: None,
+            workspace: SuffixIndexWorkspace::new(),
         })
     }
 
@@ -1947,6 +1984,7 @@ impl<R: Read> StreamDecoder<R> {
                 expected_seq,
                 tag_offset,
                 None,
+                &mut self.workspace,
             )?;
 
             let entry = StreamIndexEntry::from_header(hdr, tag_offset, block_crc32c);
