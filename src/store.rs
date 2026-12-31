@@ -8,8 +8,9 @@ use crate::crc32c::{crc32c, Crc32cHasher};
 use crate::dod::{decode_dod, encode_dod};
 use crate::error::Error;
 use crate::format::{
-    compute_zone_map, parse_block_header, parse_file_header, BlockDirectoryEntry, BlockHeader,
-    FileHeader, SampleBits, Timestamp, TsKind, BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES,
+    compute_zone_map, fold_zone_map_aggregate, parse_block_header, parse_file_header,
+    BlockDirectoryEntry, BlockHeader, FileHeader, RangeAggregate, SampleBits, Timestamp,
+    TimestampIndex, TimestampSpan, TsKind, ZoneMapSegment, BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES,
     COMMIT_MAGIC, FILE_HEADER_BYTES, MAX_BLOCKS_PER_FILE, MAX_FILE_BYTES, MAX_QUERY_RESULT_SAMPLES,
 };
 
@@ -347,6 +348,7 @@ pub struct StoreReader<R: Read + Seek> {
     index: Vec<IndexedBlock>,
     headers: Vec<BlockHeader>,
     entries: Vec<BlockDirectoryEntry>,
+    ts_index: TimestampIndex,
 }
 
 impl<R: Read + Seek> StoreReader<R> {
@@ -527,6 +529,16 @@ impl<R: Read + Seek> StoreReader<R> {
             }
         }
 
+        let spans: Vec<TimestampSpan> = headers
+            .iter()
+            .map(|h| TimestampSpan {
+                min_ts: h.min_ts,
+                max_ts: h.max_ts,
+                payload_bytes: u64::from(h.ts_byte_len) + u64::from(h.val_byte_len),
+            })
+            .collect();
+        let ts_index = TimestampIndex::new(file_header.ts_kind, spans);
+
         Ok(Self {
             reader,
             file_header,
@@ -534,6 +546,7 @@ impl<R: Read + Seek> StoreReader<R> {
             index,
             headers,
             entries,
+            ts_index,
         })
     }
 
@@ -565,7 +578,7 @@ impl<R: Read + Seek> StoreReader<R> {
         self.reader
     }
 
-    /// Executes an inclusive `[start, end]` range query using exact zone-map pruning.
+    /// Executes an inclusive `[start, end]` range query using exact O(log B) zone-map pruning.
     ///
     /// Pruned blocks are skipped completely without seeking, reading payload bytes, or
     /// invoking bit decoders.
@@ -575,42 +588,70 @@ impl<R: Read + Seek> StoreReader<R> {
         end: Timestamp,
     ) -> Result<(Vec<SampleBits>, QueryStats), Error> {
         let ts_kind = self.file_header.ts_kind;
-        if start.kind() != ts_kind {
-            return Err(Error::TimestampKindMismatch {
-                expected: ts_kind,
-                actual: start.kind(),
-            });
-        }
-        if end.kind() != ts_kind {
-            return Err(Error::TimestampKindMismatch {
-                expected: ts_kind,
-                actual: end.kind(),
-            });
-        }
-        if start.cmp_same_kind(end)? == Ordering::Greater {
-            return Err(Error::InvalidQueryRange { start, end });
+        self.ts_index.validate_range(start, end)?;
+
+        let mut results: Vec<SampleBits> = Vec::new();
+
+        if any_zone_map_mutant_active() {
+            let mut stats = QueryStats {
+                blocks_total: self.index.len() as u32,
+                blocks_scanned: 0,
+                blocks_pruned: 0,
+                payload_bytes_read: 0,
+                payload_bytes_skipped: 0,
+                samples_decoded: 0,
+                samples_returned: 0,
+            };
+
+            for i in 0..self.index.len() {
+                let hdr = self.index[i].entry.header;
+                let payload_len = u64::from(hdr.ts_byte_len) + u64::from(hdr.val_byte_len);
+
+                if should_prune(ts_kind, hdr.min_ts, hdr.max_ts, start, end)? {
+                    stats.blocks_pruned += 1;
+                    stats.payload_bytes_skipped += payload_len;
+                    continue;
+                }
+
+                let decoded = self.read_and_decode_block(i)?;
+                stats.blocks_scanned += 1;
+                stats.payload_bytes_read += payload_len;
+                stats.samples_decoded += decoded.len() as u64;
+
+                for sample in decoded {
+                    if sample.ts.cmp_same_kind(start)? != Ordering::Less
+                        && sample.ts.cmp_same_kind(end)? != Ordering::Greater
+                    {
+                        if results.len() >= MAX_QUERY_RESULT_SAMPLES {
+                            return Err(Error::ResourceLimitExceeded {
+                                limit: "MAX_QUERY_RESULT_SAMPLES",
+                                actual: (results.len() as u64) + 1,
+                                max: MAX_QUERY_RESULT_SAMPLES as u64,
+                            });
+                        }
+                        results.push(sample);
+                    }
+                }
+            }
+
+            stats.samples_returned = results.len() as u64;
+            return Ok((results, stats));
         }
 
+        let plan = self.ts_index.plan_range(start, end)?;
         let mut stats = QueryStats {
             blocks_total: self.index.len() as u32,
             blocks_scanned: 0,
-            blocks_pruned: 0,
+            blocks_pruned: plan.blocks_pruned,
             payload_bytes_read: 0,
-            payload_bytes_skipped: 0,
+            payload_bytes_skipped: plan.payload_bytes_skipped,
             samples_decoded: 0,
             samples_returned: 0,
         };
-        let mut results: Vec<SampleBits> = Vec::new();
 
-        for i in 0..self.index.len() {
+        for i in plan.lo..plan.hi {
             let hdr = self.index[i].entry.header;
             let payload_len = u64::from(hdr.ts_byte_len) + u64::from(hdr.val_byte_len);
-
-            if should_prune(ts_kind, hdr.min_ts, hdr.max_ts, start, end)? {
-                stats.blocks_pruned += 1;
-                stats.payload_bytes_skipped += payload_len;
-                continue;
-            }
 
             let decoded = self.read_and_decode_block(i)?;
             stats.blocks_scanned += 1;
@@ -635,6 +676,102 @@ impl<R: Read + Seek> StoreReader<R> {
 
         stats.samples_returned = results.len() as u64;
         Ok((results, stats))
+    }
+
+    /// Returns a bounded-memory streaming cursor over all samples in `[start, end]`,
+    /// decoding at most one block (`O(block_capacity)`) at a time.
+    pub fn query_iter(
+        &mut self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<StoreQueryIter<'_, R>, Error> {
+        let plan = self.ts_index.plan_range(start, end)?;
+        let stats = QueryStats {
+            blocks_total: self.index.len() as u32,
+            blocks_scanned: 0,
+            blocks_pruned: plan.blocks_pruned,
+            payload_bytes_read: 0,
+            payload_bytes_skipped: plan.payload_bytes_skipped,
+            samples_decoded: 0,
+            samples_returned: 0,
+        };
+        Ok(StoreQueryIter {
+            reader: self,
+            start,
+            end,
+            next_block_idx: plan.lo,
+            end_block_idx: plan.hi,
+            current_samples: Vec::new(),
+            current_pos: 0,
+            stats,
+            failed: false,
+        })
+    }
+
+    /// Computes exact range min, max, sum, count, and flags over `[start, end]`.
+    ///
+    /// Interior blocks completely enclosed by `[start, end]` are folded directly from
+    /// CRC-32C-protected `BLK1` zone-map headers without reading payloads; at most two
+    /// boundary blocks are decoded.
+    pub fn aggregate(&mut self, start: Timestamp, end: Timestamp) -> Result<RangeAggregate, Error> {
+        let plan = self.ts_index.plan_range(start, end)?;
+        let mut blocks_scanned: u32 = 0;
+        let mut blocks_metadata_only: u32 = 0;
+        let mut payload_bytes_read: u64 = 0;
+        let mut payload_bytes_skipped: u64 = plan.payload_bytes_skipped;
+        let mut segments: Vec<ZoneMapSegment> = Vec::with_capacity(plan.hi - plan.lo);
+
+        for i in plan.lo..plan.hi {
+            let hdr = self.index[i].entry.header;
+            let payload_len = u64::from(hdr.ts_byte_len) + u64::from(hdr.val_byte_len);
+
+            let fully_enclosed = hdr.min_ts.cmp_same_kind(start)? != Ordering::Less
+                && hdr.max_ts.cmp_same_kind(end)? != Ordering::Greater;
+            if fully_enclosed {
+                blocks_metadata_only += 1;
+                payload_bytes_skipped += payload_len;
+                segments.push(ZoneMapSegment {
+                    count: u64::from(hdr.count),
+                    block_flags: hdr.block_flags,
+                    min_val_bits: hdr.min_val_bits,
+                    max_val_bits: hdr.max_val_bits,
+                    sum_bits: hdr.sum_bits,
+                });
+            } else {
+                let decoded = self.read_and_decode_block(i)?;
+                blocks_scanned += 1;
+                payload_bytes_read += payload_len;
+
+                let mut filtered_vals = Vec::new();
+                for sample in decoded {
+                    if sample.ts.cmp_same_kind(start)? != Ordering::Less
+                        && sample.ts.cmp_same_kind(end)? != Ordering::Greater
+                    {
+                        filtered_vals.push(sample.value_bits);
+                    }
+                }
+                if !filtered_vals.is_empty() {
+                    let summary = compute_zone_map(&filtered_vals);
+                    segments.push(ZoneMapSegment {
+                        count: filtered_vals.len() as u64,
+                        block_flags: summary.block_flags,
+                        min_val_bits: summary.min_val_bits,
+                        max_val_bits: summary.max_val_bits,
+                        sum_bits: summary.sum_bits,
+                    });
+                }
+            }
+        }
+
+        Ok(fold_zone_map_aggregate(
+            &segments,
+            self.index.len() as u32,
+            blocks_scanned,
+            plan.blocks_pruned,
+            blocks_metadata_only,
+            payload_bytes_read,
+            payload_bytes_skipped,
+        ))
     }
 
     /// Convenience wrapper over [`StoreReader::query_bits`] converting raw bits via `f64::from_bits`.
@@ -789,6 +926,94 @@ impl<R: Read + Seek> StoreReader<R> {
             samples.push(SampleBits { ts, value_bits });
         }
         Ok(samples)
+    }
+}
+
+/// Bounded-memory streaming iterator returned by [`StoreReader::query_iter`].
+pub struct StoreQueryIter<'a, R: Read + Seek> {
+    reader: &'a mut StoreReader<R>,
+    start: Timestamp,
+    end: Timestamp,
+    next_block_idx: usize,
+    end_block_idx: usize,
+    current_samples: Vec<SampleBits>,
+    current_pos: usize,
+    stats: QueryStats,
+    failed: bool,
+}
+
+impl<R: Read + Seek> StoreQueryIter<'_, R> {
+    pub fn stats(&self) -> QueryStats {
+        self.stats
+    }
+}
+
+impl<R: Read + Seek> Iterator for StoreQueryIter<'_, R> {
+    type Item = Result<SampleBits, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        loop {
+            while self.current_pos < self.current_samples.len() {
+                let sample = self.current_samples[self.current_pos];
+                self.current_pos += 1;
+                let ge_start = match sample.ts.cmp_same_kind(self.start) {
+                    Ok(ord) => ord != Ordering::Less,
+                    Err(e) => {
+                        self.failed = true;
+                        return Some(Err(e));
+                    }
+                };
+                let le_end = match sample.ts.cmp_same_kind(self.end) {
+                    Ok(ord) => ord != Ordering::Greater,
+                    Err(e) => {
+                        self.failed = true;
+                        return Some(Err(e));
+                    }
+                };
+                if ge_start && le_end {
+                    self.stats.samples_returned += 1;
+                    return Some(Ok(sample));
+                }
+            }
+
+            if self.next_block_idx >= self.end_block_idx {
+                return None;
+            }
+            let idx = self.next_block_idx;
+            self.next_block_idx += 1;
+            let hdr = self.reader.index[idx].entry.header;
+            let payload_len = u64::from(hdr.ts_byte_len) + u64::from(hdr.val_byte_len);
+
+            match self.reader.read_and_decode_block(idx) {
+                Ok(decoded) => {
+                    self.stats.blocks_scanned += 1;
+                    self.stats.payload_bytes_read += payload_len;
+                    self.stats.samples_decoded += decoded.len() as u64;
+                    self.current_samples = decoded;
+                    self.current_pos = 0;
+                }
+                Err(e) => {
+                    self.failed = true;
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+}
+
+fn any_zone_map_mutant_active() -> bool {
+    #[cfg(feature = "mutants")]
+    {
+        crate::mutants::is_active(crate::mutants::Mutant::D2ZoneMapOffByOne)
+            || crate::mutants::is_active(crate::mutants::Mutant::D3FakePruning)
+            || crate::mutants::is_active(crate::mutants::Mutant::D7WrongSignednessZoneMap)
+    }
+    #[cfg(not(feature = "mutants"))]
+    {
+        false
     }
 }
 

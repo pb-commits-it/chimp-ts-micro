@@ -14,6 +14,21 @@ pub const BLOCK_HEADER_BYTES: usize = 72;
 pub const COMMIT_MAGIC: [u8; 4] = *b"END1";
 pub const BLOCK_FOOTER_BYTES: usize = 8;
 
+pub const STREAM_MAGIC: [u8; 8] = *b"CHIMPSF2";
+pub const STREAM_BLOCK_MAGIC: [u8; 4] = *b"SFB1";
+pub const STREAM_COMMIT_MAGIC: [u8; 4] = *b"END2";
+pub const STREAM_INDEX_MAGIC: [u8; 4] = *b"SFI1";
+pub const STREAM_FOOTER_MAGIC: [u8; 4] = *b"SFE1";
+pub const STREAM_HEADER_BYTES: usize = 32;
+pub const STREAM_FOOTER_BYTES: usize = 32;
+pub const STREAM_INDEX_HEADER_BYTES: usize = 16;
+pub const STREAM_INDEX_ENTRY_BYTES: usize = 72;
+pub const STREAM_INDEX_OVERHEAD_BYTES: usize = 20;
+pub const MAX_STREAM_BYTES: u64 = 268_435_456;
+pub const MAX_STREAM_INDEX_BYTES: u32 = 33_554_432;
+pub const MAX_STREAM_BLOCKS: u32 = (MAX_STREAM_INDEX_BYTES - (STREAM_INDEX_OVERHEAD_BYTES as u32))
+    / (STREAM_INDEX_ENTRY_BYTES as u32);
+
 pub const CANONICAL_QNAN_BITS: u64 = 0x7FF8_0000_0000_0000;
 pub const MAX_TS_DELTA: u64 = i64::MAX as u64;
 
@@ -201,8 +216,12 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     pub(crate) fn to_bytes(self) -> [u8; BLOCK_HEADER_BYTES] {
+        self.to_bytes_with_magic(BLOCK_MAGIC)
+    }
+
+    pub(crate) fn to_bytes_with_magic(self, magic: [u8; 4]) -> [u8; BLOCK_HEADER_BYTES] {
         let mut out = [0u8; BLOCK_HEADER_BYTES];
-        out[0..4].copy_from_slice(&BLOCK_MAGIC);
+        out[0..4].copy_from_slice(&magic);
         out[4..8].copy_from_slice(&self.block_seq.to_le_bytes());
         out[8..12].copy_from_slice(&self.count.to_le_bytes());
         out[12..14].copy_from_slice(&self.block_flags.to_le_bytes());
@@ -358,8 +377,26 @@ pub fn parse_block_header(
     buf: &[u8; BLOCK_HEADER_BYTES],
     file_header: &FileHeader,
 ) -> Result<BlockHeader, Error> {
+    parse_block_header_with_magic(
+        buf,
+        BLOCK_MAGIC,
+        file_header.ts_kind,
+        file_header.block_capacity,
+        file_header.max_block_payload_bytes,
+        worst_val_bytes,
+    )
+}
+
+pub(crate) fn parse_block_header_with_magic(
+    buf: &[u8; BLOCK_HEADER_BYTES],
+    expected_magic: [u8; 4],
+    ts_kind: TsKind,
+    block_capacity: u32,
+    max_block_payload_bytes: u32,
+    worst_val_fn: fn(u32) -> Result<u32, Error>,
+) -> Result<BlockHeader, Error> {
     let found_magic = [buf[0], buf[1], buf[2], buf[3]];
-    if found_magic != BLOCK_MAGIC {
+    if found_magic != expected_magic {
         return Err(Error::InvalidBlockMagic {
             valid_blocks: 0,
             committed_offset: 0,
@@ -380,10 +417,10 @@ pub fn parse_block_header(
     }
 
     let count = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-    if count == 0 || count > file_header.block_capacity {
+    if count == 0 || count > block_capacity {
         return Err(Error::InvalidBlockHeader {
             field: "count",
-            detail: "count must satisfy 1 <= count <= file_header.block_capacity",
+            detail: "count must satisfy 1 <= count <= block_capacity",
             valid_blocks: 0,
             committed_offset: 0,
         });
@@ -414,8 +451,8 @@ pub fn parse_block_header(
     let max_ts_bits = u64::from_le_bytes([
         buf[24], buf[25], buf[26], buf[27], buf[28], buf[29], buf[30], buf[31],
     ]);
-    let min_ts = Timestamp::from_raw_bits(file_header.ts_kind, min_ts_bits);
-    let max_ts = Timestamp::from_raw_bits(file_header.ts_kind, max_ts_bits);
+    let min_ts = Timestamp::from_raw_bits(ts_kind, min_ts_bits);
+    let max_ts = Timestamp::from_raw_bits(ts_kind, max_ts_bits);
     let ts_ord = min_ts.cmp_same_kind(max_ts)?;
     if count == 1 {
         if ts_ord != Ordering::Equal {
@@ -470,14 +507,14 @@ pub fn parse_block_header(
 
     let ts_byte_len = u32::from_le_bytes([buf[56], buf[57], buf[58], buf[59]]);
     let val_byte_len = u32::from_le_bytes([buf[60], buf[61], buf[62], buf[63]]);
-    let max_ts = worst_ts_bytes(count)?;
-    let max_val = worst_val_bytes(count)?;
+    let max_ts_bytes = worst_ts_bytes(count)?;
+    let max_val_bytes = worst_val_fn(count)?;
     let total_payload = ts_byte_len.checked_add(val_byte_len);
     if ts_byte_len < 8
-        || ts_byte_len > max_ts
+        || ts_byte_len > max_ts_bytes
         || val_byte_len < 8
-        || val_byte_len > max_val
-        || total_payload.map_or(true, |sum| sum > file_header.max_block_payload_bytes)
+        || val_byte_len > max_val_bytes
+        || total_payload.is_none_or(|sum| sum > max_block_payload_bytes)
     {
         return Err(Error::PayloadLengthOutOfBounds {
             block_seq,
@@ -497,7 +534,7 @@ pub fn parse_block_header(
         block_flags,
         reserved,
         min_ts,
-        max_ts: Timestamp::from_raw_bits(file_header.ts_kind, max_ts_bits),
+        max_ts,
         min_val_bits,
         max_val_bits,
         sum_bits,
@@ -638,5 +675,260 @@ pub(crate) fn compute_zone_map(values: &[u64]) -> ZoneMapSummary {
         min_val_bits: min_val,
         max_val_bits: max_val,
         sum_bits,
+    }
+}
+
+/// Zero-decode range aggregate folded from CRC-32C-protected zone maps for interior blocks
+/// and exact decoded slices for at most two boundary blocks.
+///
+/// Trust model: interior blocks are folded directly from CRC-32C-protected block headers
+/// (`CHIMPTS1` `BLK1`) or the stream index (`CHIMPSF2` `SFI1`) without reading payloads.
+/// Full block-payload and index-vs-block cross-checks run on every decode path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RangeAggregate {
+    pub count: u64,
+    pub block_flags: u16,
+    pub min_val_bits: Option<u64>,
+    pub max_val_bits: Option<u64>,
+    pub sum_bits: Option<u64>,
+    pub blocks_total: u32,
+    pub blocks_scanned: u32,
+    pub blocks_pruned: u32,
+    pub blocks_metadata_only: u32,
+    pub payload_bytes_read: u64,
+    pub payload_bytes_skipped: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ZoneMapSegment {
+    pub(crate) count: u64,
+    pub(crate) block_flags: u16,
+    pub(crate) min_val_bits: u64,
+    pub(crate) max_val_bits: u64,
+    pub(crate) sum_bits: u64,
+}
+
+/// Folds zero or more non-empty zone-map segments into exact aggregate flags, min, max, and sum.
+///
+/// - `HAS_*` bits fold with bitwise OR; `BLOCK_FLAG_ALL_NAN` folds with bitwise AND across all
+///   non-empty segments.
+/// - `min_val_bits` and `max_val_bits` fold via [`ieee754_total_cmp_bits`] over non-NaN segments.
+/// - `sum_bits` initializes from the first non-empty segment (never `+0.0`), preserving `-0.0`
+///   (`0x8000_0000_0000_0000`) on all-`-0.0` ranges and canonicalizing any NaN sum to
+///   [`CANONICAL_QNAN_BITS`].
+pub(crate) fn fold_zone_map_aggregate(
+    segments: &[ZoneMapSegment],
+    blocks_total: u32,
+    blocks_scanned: u32,
+    blocks_pruned: u32,
+    blocks_metadata_only: u32,
+    payload_bytes_read: u64,
+    payload_bytes_skipped: u64,
+) -> RangeAggregate {
+    let mut total_count: u64 = 0;
+    let mut or_has_flags: u16 = 0;
+    let mut all_nan = true;
+    let mut min_val: Option<u64> = None;
+    let mut max_val: Option<u64> = None;
+    let mut sum_acc: Option<f64> = None;
+
+    let has_mask = BLOCK_FLAG_HAS_NAN
+        | BLOCK_FLAG_HAS_INF
+        | BLOCK_FLAG_HAS_NEG_ZERO
+        | BLOCK_FLAG_HAS_SUBNORMAL;
+
+    for seg in segments {
+        if seg.count == 0 {
+            continue;
+        }
+        total_count = total_count.saturating_add(seg.count);
+        or_has_flags |= seg.block_flags & has_mask;
+        let seg_all_nan = (seg.block_flags & BLOCK_FLAG_ALL_NAN) != 0;
+        all_nan &= seg_all_nan;
+
+        if !seg_all_nan {
+            min_val = Some(match min_val {
+                None => seg.min_val_bits,
+                Some(cur) => {
+                    if ieee754_total_cmp_bits(seg.min_val_bits, cur) == Ordering::Less {
+                        seg.min_val_bits
+                    } else {
+                        cur
+                    }
+                }
+            });
+            max_val = Some(match max_val {
+                None => seg.max_val_bits,
+                Some(cur) => {
+                    if ieee754_total_cmp_bits(seg.max_val_bits, cur) == Ordering::Greater {
+                        seg.max_val_bits
+                    } else {
+                        cur
+                    }
+                }
+            });
+        }
+
+        if (or_has_flags & BLOCK_FLAG_HAS_NAN) == 0 {
+            let seg_sum = f64::from_bits(seg.sum_bits);
+            sum_acc = Some(match sum_acc {
+                None => seg_sum,
+                Some(acc) => acc + seg_sum,
+            });
+        }
+    }
+
+    if total_count == 0 {
+        return RangeAggregate {
+            count: 0,
+            block_flags: 0,
+            min_val_bits: None,
+            max_val_bits: None,
+            sum_bits: None,
+            blocks_total,
+            blocks_scanned,
+            blocks_pruned,
+            blocks_metadata_only,
+            payload_bytes_read,
+            payload_bytes_skipped,
+        };
+    }
+
+    let block_flags = if all_nan {
+        or_has_flags | BLOCK_FLAG_ALL_NAN
+    } else {
+        or_has_flags
+    };
+
+    let (min_val_bits, max_val_bits) = if all_nan {
+        (Some(CANONICAL_QNAN_BITS), Some(CANONICAL_QNAN_BITS))
+    } else {
+        (min_val, max_val)
+    };
+
+    let sum_bits = if (block_flags & BLOCK_FLAG_HAS_NAN) != 0 {
+        Some(CANONICAL_QNAN_BITS)
+    } else {
+        let acc = sum_acc.unwrap_or(0.0);
+        if acc.is_nan() {
+            Some(CANONICAL_QNAN_BITS)
+        } else {
+            Some(acc.to_bits())
+        }
+    };
+
+    RangeAggregate {
+        count: total_count,
+        block_flags,
+        min_val_bits,
+        max_val_bits,
+        sum_bits,
+        blocks_total,
+        blocks_scanned,
+        blocks_pruned,
+        blocks_metadata_only,
+        payload_bytes_read,
+        payload_bytes_skipped,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TimestampSpan {
+    pub(crate) min_ts: Timestamp,
+    pub(crate) max_ts: Timestamp,
+    pub(crate) payload_bytes: u64,
+}
+
+/// Seekable O(log B) timestamp range index shared by `StoreReader` and `StreamReader`.
+#[derive(Clone, Debug)]
+pub(crate) struct TimestampIndex {
+    ts_kind: TsKind,
+    spans: Vec<TimestampSpan>,
+    cumulative_payload_bytes: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndexRangePlan {
+    pub(crate) lo: usize,
+    pub(crate) hi: usize,
+    pub(crate) blocks_pruned: u32,
+    pub(crate) payload_bytes_skipped: u64,
+}
+
+impl TimestampIndex {
+    pub(crate) fn new(ts_kind: TsKind, spans: Vec<TimestampSpan>) -> Self {
+        let mut cumulative = Vec::with_capacity(spans.len() + 1);
+        cumulative.push(0u64);
+        let mut acc: u64 = 0;
+        for span in &spans {
+            acc = acc.saturating_add(span.payload_bytes);
+            cumulative.push(acc);
+        }
+        Self {
+            ts_kind,
+            spans,
+            cumulative_payload_bytes: cumulative,
+        }
+    }
+
+    pub(crate) fn validate_range(&self, start: Timestamp, end: Timestamp) -> Result<(), Error> {
+        if start.kind() != self.ts_kind {
+            return Err(Error::TimestampKindMismatch {
+                expected: self.ts_kind,
+                actual: start.kind(),
+            });
+        }
+        if end.kind() != self.ts_kind {
+            return Err(Error::TimestampKindMismatch {
+                expected: self.ts_kind,
+                actual: end.kind(),
+            });
+        }
+        if start.cmp_same_kind(end)? == Ordering::Greater {
+            return Err(Error::InvalidQueryRange { start, end });
+        }
+        Ok(())
+    }
+
+    /// Computes candidate block range `[lo, hi)` in O(log B) time along with exact pruned block
+    /// and skipped payload byte counts via checked prefix-sum arithmetic.
+    pub(crate) fn plan_range(
+        &self,
+        start: Timestamp,
+        end: Timestamp,
+    ) -> Result<IndexRangePlan, Error> {
+        self.validate_range(start, end)?;
+        let lo = self
+            .spans
+            .partition_point(|b| cmp_same_kind_infallible(b.max_ts, start) == Ordering::Less);
+        let hi = self
+            .spans
+            .partition_point(|b| cmp_same_kind_infallible(b.min_ts, end) != Ordering::Greater)
+            .max(lo);
+
+        let total_blocks = self.spans.len();
+        let candidate_blocks = hi.saturating_sub(lo);
+        let blocks_pruned = total_blocks.saturating_sub(candidate_blocks) as u32;
+
+        let total_payload = *self.cumulative_payload_bytes.last().unwrap_or(&0);
+        let window_payload =
+            self.cumulative_payload_bytes[hi].saturating_sub(self.cumulative_payload_bytes[lo]);
+        let payload_bytes_skipped = total_payload.saturating_sub(window_payload);
+
+        Ok(IndexRangePlan {
+            lo,
+            hi,
+            blocks_pruned,
+            payload_bytes_skipped,
+        })
+    }
+}
+
+#[inline]
+fn cmp_same_kind_infallible(a: Timestamp, b: Timestamp) -> Ordering {
+    match (a, b) {
+        (Timestamp::I64(x), Timestamp::I64(y)) => x.cmp(&y),
+        (Timestamp::U64(x), Timestamp::U64(y)) => x.cmp(&y),
+        _ => Ordering::Equal,
     }
 }

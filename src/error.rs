@@ -101,6 +101,36 @@ pub enum Error {
         ring_index: u8,
     },
     TimestampOverflow,
+    TruncatedStream {
+        bytes_consumed: u64,
+    },
+    InvalidStreamHeader {
+        field: &'static str,
+        detail: &'static str,
+    },
+    StreamHeaderChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
+    InvalidStreamFooter {
+        field: &'static str,
+        detail: &'static str,
+    },
+    StreamFooterChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
+    InvalidStreamIndex {
+        field: &'static str,
+        detail: &'static str,
+    },
+    StreamIndexChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
+    UnsupportedCodec {
+        codec_id: u8,
+    },
 
     // --- Exit code 2: Usage, I/O, input validation, and resource limits ---
     InvalidArgument {
@@ -157,7 +187,15 @@ impl Error {
             | Error::NonCanonicalEncoding { .. }
             | Error::NonZeroPaddingBits
             | Error::InvalidRingIndex { .. }
-            | Error::TimestampOverflow => 1,
+            | Error::TimestampOverflow
+            | Error::TruncatedStream { .. }
+            | Error::InvalidStreamHeader { .. }
+            | Error::StreamHeaderChecksumMismatch { .. }
+            | Error::InvalidStreamFooter { .. }
+            | Error::StreamFooterChecksumMismatch { .. }
+            | Error::InvalidStreamIndex { .. }
+            | Error::StreamIndexChecksumMismatch { .. }
+            | Error::UnsupportedCodec { .. } => 1,
 
             Error::InvalidArgument { .. }
             | Error::EmptyInput
@@ -406,6 +444,33 @@ impl fmt::Display for Error {
                 "invalid Chimp128 ring index {ring_index} at sample {sample_index}"
             ),
             Error::TimestampOverflow => write!(f, "timestamp arithmetic overflow while decoding"),
+            Error::TruncatedStream { bytes_consumed } => {
+                write!(f, "truncated stream after {bytes_consumed} bytes")
+            }
+            Error::InvalidStreamHeader { field, detail } => {
+                write!(f, "invalid stream header field '{field}': {detail}")
+            }
+            Error::StreamHeaderChecksumMismatch { expected, actual } => write!(
+                f,
+                "stream header CRC32C mismatch: expected 0x{expected:08x}, actual 0x{actual:08x}"
+            ),
+            Error::InvalidStreamFooter { field, detail } => {
+                write!(f, "invalid stream footer field '{field}': {detail}")
+            }
+            Error::StreamFooterChecksumMismatch { expected, actual } => write!(
+                f,
+                "stream footer CRC32C mismatch: expected 0x{expected:08x}, actual 0x{actual:08x}"
+            ),
+            Error::InvalidStreamIndex { field, detail } => {
+                write!(f, "invalid stream index field '{field}': {detail}")
+            }
+            Error::StreamIndexChecksumMismatch { expected, actual } => write!(
+                f,
+                "stream index CRC32C mismatch: expected 0x{expected:08x}, actual 0x{actual:08x}"
+            ),
+            Error::UnsupportedCodec { codec_id } => {
+                write!(f, "unsupported stream codec id {codec_id}")
+            }
             Error::InvalidArgument { detail } => write!(f, "invalid argument: {detail}"),
             Error::EmptyInput => write!(f, "input slice must contain at least one element"),
             Error::TimestampKindMismatch { expected, actual } => write!(

@@ -14,7 +14,7 @@ Single-file embedded columnar time-series store in pure Rust (`std` only, `#![fo
 
 ### Scope & Explicit Non-Goals
 
-- Pure Rust 2021 standard library only (`[dependencies]` and `[dev-dependencies]` empty, MSRV 1.80, `#![forbid(unsafe_code)]`).
+- Pure Rust 2021 standard library only (`[dependencies]` and `[dev-dependencies]` empty, MSRV 1.85, `#![forbid(unsafe_code)]`).
 - Completely offline: zero network I/O, zero subprocesses in shipped library/CLI code, zero runtime environment dependencies.
 - **Explicit non-goals:** no Apache Arrow or Parquet export, no multi-writer locking or WAL sidecars, no silent torn-tail repair on `open()`, no multi-column schemas or background compaction, no `mmap` or `unsafe` SIMD.
 - **Measurement policy:** this README states only exact wire specifications and analytical bit/memory bounds; no unmeasured throughput or corpus compression-ratio claims are made.

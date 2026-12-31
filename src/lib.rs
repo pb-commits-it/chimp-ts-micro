@@ -14,6 +14,7 @@ mod dod;
 mod error;
 mod format;
 mod store;
+mod stream;
 
 pub use crate::chimp128::{decode_chimp128, encode_chimp128};
 pub use crate::crc32c::crc32c;
@@ -21,15 +22,25 @@ pub use crate::dod::{decode_dod, encode_dod};
 pub use crate::error::Error;
 pub use crate::format::{
     parse_block_header, parse_file_header, worst_ts_bytes, worst_val_bytes, BlockDirectoryEntry,
-    BlockHeader, FileHeader, SampleBits, Timestamp, TsKind, BLOCK_FLAGS_RESERVED_MASK,
-    BLOCK_FLAG_ALL_NAN, BLOCK_FLAG_HAS_INF, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NEG_ZERO,
-    BLOCK_FLAG_HAS_SUBNORMAL, BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES, BLOCK_MAGIC,
-    CANONICAL_QNAN_BITS, COMMIT_MAGIC, DEFAULT_BLOCK_SAMPLES, FILE_HEADER_BYTES, FILE_MAGIC,
-    FORMAT_VERSION, MAX_BLOCKS_PER_FILE, MAX_BLOCK_PAYLOAD_BYTES, MAX_BLOCK_SAMPLES,
-    MAX_CLI_INPUT_BYTES, MAX_CLI_LINES, MAX_FILE_BYTES, MAX_QUERY_RESULT_SAMPLES, MAX_TS_DELTA,
-    MIN_BLOCK_PAYLOAD_BYTES,
+    BlockHeader, FileHeader, RangeAggregate, SampleBits, Timestamp, TsKind,
+    BLOCK_FLAGS_RESERVED_MASK, BLOCK_FLAG_ALL_NAN, BLOCK_FLAG_HAS_INF, BLOCK_FLAG_HAS_NAN,
+    BLOCK_FLAG_HAS_NEG_ZERO, BLOCK_FLAG_HAS_SUBNORMAL, BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES,
+    BLOCK_MAGIC, CANONICAL_QNAN_BITS, COMMIT_MAGIC, DEFAULT_BLOCK_SAMPLES, FILE_HEADER_BYTES,
+    FILE_MAGIC, FORMAT_VERSION, MAX_BLOCKS_PER_FILE, MAX_BLOCK_PAYLOAD_BYTES, MAX_BLOCK_SAMPLES,
+    MAX_CLI_INPUT_BYTES, MAX_CLI_LINES, MAX_FILE_BYTES, MAX_QUERY_RESULT_SAMPLES,
+    MAX_STREAM_BLOCKS, MAX_STREAM_BYTES, MAX_STREAM_INDEX_BYTES, MAX_TS_DELTA,
+    MIN_BLOCK_PAYLOAD_BYTES, STREAM_BLOCK_MAGIC, STREAM_COMMIT_MAGIC, STREAM_FOOTER_BYTES,
+    STREAM_FOOTER_MAGIC, STREAM_HEADER_BYTES, STREAM_INDEX_ENTRY_BYTES, STREAM_INDEX_HEADER_BYTES,
+    STREAM_INDEX_MAGIC, STREAM_INDEX_OVERHEAD_BYTES, STREAM_MAGIC,
 };
-pub use crate::store::{QueryStats, StoreReader, StoreWriter, SyncWrite, VerifyReport};
+pub use crate::store::{
+    QueryStats, StoreQueryIter, StoreReader, StoreWriter, SyncWrite, VerifyReport,
+};
+pub use crate::stream::{
+    parse_stream_footer, parse_stream_header, StreamCodecId, StreamDecoder, StreamEncoder,
+    StreamFooter, StreamHeader, StreamIndexEntry, StreamQueryIter, StreamReader, StreamStats,
+    StreamVerifyReport, MIN_STREAM_BYTES,
+};
 
 #[cfg(feature = "mutants")]
 pub mod mutants {

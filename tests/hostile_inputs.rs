@@ -966,6 +966,32 @@ fn exhaustive_error_exit_code_table_and_query_f64() {
             ring_index: 5,
         },
         Error::TimestampOverflow,
+        Error::TruncatedStream { bytes_consumed: 12 },
+        Error::InvalidStreamHeader {
+            field: "magic",
+            detail: "bad",
+        },
+        Error::StreamHeaderChecksumMismatch {
+            expected: 1,
+            actual: 2,
+        },
+        Error::InvalidStreamFooter {
+            field: "magic",
+            detail: "bad",
+        },
+        Error::StreamFooterChecksumMismatch {
+            expected: 1,
+            actual: 2,
+        },
+        Error::InvalidStreamIndex {
+            field: "magic",
+            detail: "bad",
+        },
+        Error::StreamIndexChecksumMismatch {
+            expected: 1,
+            actual: 2,
+        },
+        Error::UnsupportedCodec { codec_id: 99 },
     ];
     for e in &exit1 {
         assert_eq!(e.exit_code(), 1, "expected exit 1 for {e:?}");
