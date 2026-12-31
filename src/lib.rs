@@ -56,7 +56,7 @@ pub use crate::stream::{
 pub mod mutants {
     use std::cell::Cell;
 
-    /// Controlled defect mutants (`D1`–`D7`) used strictly to verify test-suite sensitivity
+    /// Controlled defect mutants (`D1`–`D10`) used strictly to verify test-suite sensitivity
     /// under `--features mutants`. Completely excluded from default builds.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Mutant {
@@ -76,6 +76,12 @@ pub mod mutants {
         D6WrappingTsDelta,
         /// Wrong-signedness / raw-bit zone-map timestamp comparison.
         D7WrongSignednessZoneMap,
+        /// Skip CHIMPSF2 SFI1 index CRC and block-entry cross-verification.
+        D8StreamIndexSkipVerify,
+        /// Normalize `-0.0` to `+0.0` inside Gorilla float64 encoding.
+        D9GorillaNormalizeNegZero,
+        /// Off-by-one Patas 128-slot ring-buffer window (`i - cand < 128`).
+        D10PatasRingWindowOffByOne,
     }
 
     thread_local! {

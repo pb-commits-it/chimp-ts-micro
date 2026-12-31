@@ -1015,6 +1015,12 @@ fn parse_and_validate_index_entries(
         });
     }
 
+    #[cfg(feature = "mutants")]
+    let skip_index_verify =
+        crate::mutants::is_active(crate::mutants::Mutant::D8StreamIndexSkipVerify);
+    #[cfg(not(feature = "mutants"))]
+    let skip_index_verify = false;
+
     // Validate CRC-32C immediately after magic check before reading semantic fields.
     let body_len = sfi_buf.len() - 4;
     let stored_crc = u32::from_le_bytes([
@@ -1024,17 +1030,19 @@ fn parse_and_validate_index_entries(
         sfi_buf[body_len + 3],
     ]);
     let computed_crc = crc32c(&sfi_buf[..body_len]);
-    if stored_crc != computed_crc {
-        return Err(Error::StreamIndexChecksumMismatch {
-            expected: stored_crc,
-            actual: computed_crc,
-        });
-    }
-    if stored_crc != footer.index_crc32c {
-        return Err(Error::StreamIndexChecksumMismatch {
-            expected: footer.index_crc32c,
-            actual: stored_crc,
-        });
+    if !skip_index_verify {
+        if stored_crc != computed_crc {
+            return Err(Error::StreamIndexChecksumMismatch {
+                expected: stored_crc,
+                actual: computed_crc,
+            });
+        }
+        if stored_crc != footer.index_crc32c {
+            return Err(Error::StreamIndexChecksumMismatch {
+                expected: footer.index_crc32c,
+                actual: stored_crc,
+            });
+        }
     }
 
     let sfi_block_count = u32::from_le_bytes([sfi_buf[4], sfi_buf[5], sfi_buf[6], sfi_buf[7]]);
@@ -1317,12 +1325,20 @@ fn verify_and_decode_block_frame(
         });
     }
 
-    if let Some(entry) = indexed_entry {
-        if !entry.matches_block_frame(&hdr, stored_block_crc) {
-            return Err(Error::InvalidStreamIndex {
-                field: "entry",
-                detail: "SFI1 index entry disagrees with decoded SFB1/END2 block frame",
-            });
+    #[cfg(feature = "mutants")]
+    let skip_index_verify =
+        crate::mutants::is_active(crate::mutants::Mutant::D8StreamIndexSkipVerify);
+    #[cfg(not(feature = "mutants"))]
+    let skip_index_verify = false;
+
+    if !skip_index_verify {
+        if let Some(entry) = indexed_entry {
+            if !entry.matches_block_frame(&hdr, stored_block_crc) {
+                return Err(Error::InvalidStreamIndex {
+                    field: "entry",
+                    detail: "SFI1 index entry disagrees with decoded SFB1/END2 block frame",
+                });
+            }
         }
     }
 
@@ -2059,6 +2075,12 @@ impl<R: Read> StreamDecoder<R> {
                 self.max_stream_bytes,
             )?;
 
+            #[cfg(feature = "mutants")]
+            let skip_index_verify =
+                crate::mutants::is_active(crate::mutants::Mutant::D8StreamIndexSkipVerify);
+            #[cfg(not(feature = "mutants"))]
+            let skip_index_verify = false;
+
             // Check index CRC immediately after magic (before semantic fields).
             let body_len = alloc_len - 4;
             let stored_index_crc = u32::from_le_bytes([
@@ -2068,19 +2090,21 @@ impl<R: Read> StreamDecoder<R> {
                 sfi_buf[body_len + 3],
             ]);
             let computed_index_crc = crc32c(&sfi_buf[..body_len]);
-            if stored_index_crc != computed_index_crc {
-                return Err(Error::StreamIndexChecksumMismatch {
-                    expected: stored_index_crc,
-                    actual: computed_index_crc,
-                });
-            }
+            if !skip_index_verify {
+                if stored_index_crc != computed_index_crc {
+                    return Err(Error::StreamIndexChecksumMismatch {
+                        expected: stored_index_crc,
+                        actual: computed_index_crc,
+                    });
+                }
 
-            let (expected_sfi_buf, expected_sfi_crc) = serialize_stream_index(&self.observed)?;
-            if sfi_buf != expected_sfi_buf || stored_index_crc != expected_sfi_crc {
-                return Err(Error::InvalidStreamIndex {
-                    field: "entries",
-                    detail: "SFI1 index bytes disagree with observed stream blocks",
-                });
+                let (expected_sfi_buf, expected_sfi_crc) = serialize_stream_index(&self.observed)?;
+                if sfi_buf != expected_sfi_buf || stored_index_crc != expected_sfi_crc {
+                    return Err(Error::InvalidStreamIndex {
+                        field: "entries",
+                        detail: "SFI1 index bytes disagree with observed stream blocks",
+                    });
+                }
             }
 
             // Read and validate SFE1 footer.
@@ -2116,7 +2140,7 @@ impl<R: Read> StreamDecoder<R> {
                     detail: "footer index_byte_len disagrees with observed SFI1 length",
                 });
             }
-            if footer.index_crc32c != stored_index_crc {
+            if !skip_index_verify && footer.index_crc32c != stored_index_crc {
                 return Err(Error::StreamIndexChecksumMismatch {
                     expected: footer.index_crc32c,
                     actual: stored_index_crc,

@@ -20,14 +20,29 @@ pub fn encode_gorilla(values: &[u64]) -> Result<Vec<u8>, Error> {
         });
     }
 
+    #[cfg(feature = "mutants")]
+    let normalize_neg_zero =
+        crate::mutants::is_active(crate::mutants::Mutant::D9GorillaNormalizeNegZero);
+    #[cfg(not(feature = "mutants"))]
+    let normalize_neg_zero = false;
+
+    let norm = |v: u64| -> u64 {
+        if normalize_neg_zero && v == 0x8000_0000_0000_0000 {
+            0x0000_0000_0000_0000
+        } else {
+            v
+        }
+    };
+
     let mut bw = BitWriter::with_capacity(8 + values.len() * 4);
-    let v0 = values[0];
+    let v0 = norm(values[0]);
     bw.write_bits(v0, 64);
 
     let mut prev_val = v0;
     let mut prev_window: Option<(u8, u8)> = None;
 
-    for &vi in &values[1..] {
+    for &raw_vi in &values[1..] {
+        let vi = norm(raw_vi);
         let xor = vi ^ prev_val;
         if xor == 0 {
             bw.write_bit(false);

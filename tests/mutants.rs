@@ -7,8 +7,10 @@ use std::io::Cursor;
 
 use chimp_ts_micro::mutants::{with_mutant, Mutant};
 use chimp_ts_micro::{
-    crc32c, decode_dod, encode_chimp128, encode_dod, Error, SampleBits, StoreReader, StoreWriter,
-    Timestamp, TsKind, BLOCK_FLAG_HAS_NEG_ZERO,
+    crc32c, decode_dod, decode_gorilla, encode_chimp128, encode_dod, encode_gorilla, encode_patas,
+    Error, SampleBits, StoreReader, StoreWriter, StreamCodecId, StreamDecoder, StreamEncoder,
+    StreamReader, Timestamp, TsKind, BLOCK_FLAG_HAS_NEG_ZERO, STREAM_FOOTER_BYTES,
+    STREAM_INDEX_HEADER_BYTES,
 };
 
 use support::vectors::*;
@@ -304,5 +306,101 @@ fn mutant_d7_wrong_signedness_zone_map_turns_red_on_v6_and_v7() {
             )
             .unwrap();
         assert_ne!(q7.len(), 5, "D7 must turn V7 Q[HALF-200, HALF+10] RED");
+    });
+}
+
+#[test]
+fn mutant_d8_stream_index_skip_verify_turns_red() {
+    let samples = v4_all_samples();
+    let mut enc = StreamEncoder::new(Vec::new(), TsKind::I64, StreamCodecId::Chimp128, 4).unwrap();
+    enc.push_batch(&samples).unwrap();
+    let (raw, _) = enc.finish().unwrap();
+
+    let idx_off = StreamReader::open(Cursor::new(raw.clone()))
+        .unwrap()
+        .footer()
+        .index_offset as usize;
+
+    // 1. Corrupt SFI1 index byte (breaks SFI1 CRC): baseline rejects, D8 silently accepts!
+    let mut bad_crc = raw.clone();
+    bad_crc[idx_off + STREAM_INDEX_HEADER_BYTES + 64] ^= 0x01;
+    assert!(StreamReader::open(Cursor::new(bad_crc.clone())).is_err());
+    assert!(StreamDecoder::new(Cursor::new(bad_crc.clone()))
+        .unwrap()
+        .verify_all()
+        .is_err());
+
+    // 2. Forged re-signed SFI1 entry disagreeing with SFB1 block sum_bits: baseline rejects, D8 accepts!
+    let mut forged = bad_crc.clone();
+    let fstart = forged.len() - STREAM_FOOTER_BYTES;
+    let ilen = u32::from_le_bytes(forged[fstart + 16..fstart + 20].try_into().unwrap()) as usize;
+    let icrc = crc32c(&forged[idx_off..idx_off + ilen - 4]);
+    forged[idx_off + ilen - 4..idx_off + ilen].copy_from_slice(&icrc.to_le_bytes());
+    forged[fstart + 20..fstart + 24].copy_from_slice(&icrc.to_le_bytes());
+    let fcrc = crc32c(&forged[fstart..fstart + 28]);
+    forged[fstart + 28..fstart + 32].copy_from_slice(&fcrc.to_le_bytes());
+
+    assert!(StreamReader::open(Cursor::new(forged.clone()))
+        .unwrap()
+        .verify_all()
+        .is_err());
+
+    with_mutant(Mutant::D8StreamIndexSkipVerify, || {
+        assert!(
+            StreamReader::open(Cursor::new(bad_crc.clone())).is_ok(),
+            "D8 must skip SFI1 CRC check on open (RED)"
+        );
+        assert!(
+            StreamDecoder::new(Cursor::new(bad_crc))
+                .unwrap()
+                .verify_all()
+                .is_ok(),
+            "D8 must skip SFI1 CRC check in StreamDecoder (RED)"
+        );
+        assert!(
+            StreamReader::open(Cursor::new(forged))
+                .unwrap()
+                .verify_all()
+                .is_ok(),
+            "D8 must skip SFI1-vs-SFB1 entry cross-check (RED)"
+        );
+    });
+}
+
+#[test]
+fn mutant_d9_gorilla_normalize_neg_zero_turns_red() {
+    let baseline_enc = encode_gorilla(&V3B_VALUES).unwrap();
+    let baseline_dec = decode_gorilla(&baseline_enc, V3B_VALUES.len() as u32).unwrap();
+    assert_eq!(baseline_dec[1], 0x8000_0000_0000_0000);
+
+    with_mutant(Mutant::D9GorillaNormalizeNegZero, || {
+        let mut_enc = encode_gorilla(&V3B_VALUES).unwrap();
+        assert_ne!(mut_enc, baseline_enc, "D9 must diverge Gorilla encoding");
+        let mut_dec = decode_gorilla(&mut_enc, V3B_VALUES.len() as u32).unwrap();
+        assert_ne!(
+            mut_dec[1], 0x8000_0000_0000_0000,
+            "D9 must lose -0.0 bit identity (RED)"
+        );
+    });
+}
+
+#[test]
+fn mutant_d10_patas_ring_window_off_by_one_turns_red() {
+    let vals128 = v3d_dist128_values();
+    let baseline_enc = encode_patas(&vals128).unwrap();
+    let baseline_crc = crc32c(&baseline_enc);
+
+    with_mutant(Mutant::D10PatasRingWindowOffByOne, || {
+        let mut_enc = encode_patas(&vals128).unwrap();
+        assert_ne!(
+            mut_enc.len(),
+            baseline_enc.len(),
+            "D10 must miss distance-128 exact hit and grow payload length (RED)"
+        );
+        assert_ne!(
+            crc32c(&mut_enc),
+            baseline_crc,
+            "D10 must change Patas distance-128 CRC (RED)"
+        );
     });
 }

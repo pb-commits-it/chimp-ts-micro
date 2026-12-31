@@ -53,11 +53,29 @@ pub(crate) fn encode_patas_with_workspace(
     out.extend_from_slice(&v0.to_be_bytes());
     out.resize(8 + meta_len, 0u8);
 
+    #[cfg(feature = "mutants")]
+    let window_lt_128 =
+        crate::mutants::is_active(crate::mutants::Mutant::D10PatasRingWindowOffByOne);
+    #[cfg(not(feature = "mutants"))]
+    let window_lt_128 = false;
+
     for (i, &vi) in values.iter().enumerate().skip(1) {
         let key = (vi & KEY_MASK) as usize;
         let ref_slot = match ws.get(key) {
-            Some(cand) if (i - (cand as usize)) <= RING_SIZE => (cand as usize) & RING_MASK,
-            _ => (i - 1) & RING_MASK,
+            Some(cand) => {
+                let dist = i - (cand as usize);
+                let ok = if window_lt_128 {
+                    dist < RING_SIZE
+                } else {
+                    dist <= RING_SIZE
+                };
+                if ok {
+                    (cand as usize) & RING_MASK
+                } else {
+                    (i - 1) & RING_MASK
+                }
+            }
+            None => (i - 1) & RING_MASK,
         };
 
         let xor = vi ^ ring[ref_slot];
