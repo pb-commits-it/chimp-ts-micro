@@ -125,7 +125,7 @@ All multi-byte header, index, and footer integers are **little-endian**. Bit-pac
 - **`SFI1` entries (`72 B` × `K`, naturally aligned):** `block_seq`, `count`, `block_flags`, `reserved = 0`, `ts_byte_len`, `val_byte_len`, `block_crc32c`, `file_offset: u64`, `min_ts`, `max_ts`, `min_val_bits`, `max_val_bits`, `sum_bits`. Followed by 4-byte `index_crc32c`.
 - **`SFE1` footer (32 B at `EOF - 32`):** `magic = "SFE1"`, `block_count`, `index_offset: u64`, `index_byte_len: u32`, `index_crc32c`, `stream_header_crc32c` (binds header to footer against spliced streams), `footer_crc32c = crc32c(footer[0..28])`.
 - **Empty sealed stream:** 84 bytes (`32 B` header + `20 B` index + `32 B` footer).
-- **Mandatory sealing (`StreamEncoder`):** `StreamEncoder` is marked `#[must_use]`. Calling `StreamEncoder::finish()` is mandatory to flush pending samples and seal `SFI1` + `SFE1`. Dropping a `StreamEncoder` without calling `finish()` discards pending samples and writes neither `SFI1` nor `SFE1`, leaving an unsealed stream that fails closed with exit code `1` on both `StreamReader::open` and `StreamDecoder`.
+- **Mandatory sealing (`StreamEncoder`):** `StreamEncoder` is marked `#[must_use]`. Calling `StreamEncoder::finish()` is mandatory to flush pending samples and seal `SFI1` + `SFE1`. Every `push`/`push_batch` reserves the analytical worst-case tail block frame and `SFI1` index entry against the configured byte budget (`MAX_STREAM_BYTES` by default, or `StreamEncoder::with_max_stream_bytes`), guaranteeing that `finish()` never fails a byte cap already accepted by `push`/`push_batch`. Dropping a `StreamEncoder` without calling `finish()` discards pending samples and writes neither `SFI1` nor `SFE1`, leaving an unsealed stream that fails closed with exit code `1` on both `StreamReader::open` and `StreamDecoder`.
 - **Memory complexity:** `O(block_capacity + 72 * B)` for `StreamEncoder` and `StreamDecoder`, and `O(72 * B + block_capacity)` for `StreamReader`, where at `MAX_STREAM_BLOCKS = 466,033` the `72 * B` entry table is `33,554,376` bytes and total `SFI1` size including its 20-byte header/trailer is `33,554,396` bytes (`<= MAX_STREAM_INDEX_BYTES = 33,554,432` B / 32 MiB).
 
 ### Per-Block Timestamp Delta Bound & Batching Semantics
@@ -222,11 +222,11 @@ chimp-ts-micro benchmark --datasets all --samples 32768 --block-capacity 256 --i
 
 ## Offline Verification & Testing
 
-`scripts/verify.sh` runs completely offline (`RUSTUP_AUTO_INSTALL=0`, `CARGO_NET_OFFLINE=true`), preflights Python >= 3.11 and installed toolchains/components (`default` + MSRV `1.85.0`), verifies zero external dependencies in `Cargo.toml`/`Cargo.lock`, tests clean `git archive` exports under `CHIMP_TS_STRICT_TREE=1`, builds `--release`, and validates byte-exact ratio SVG reproducibility and SVG provenance hygiene:
+`scripts/verify.sh` runs completely offline (`RUSTUP_AUTO_INSTALL=0`, `CARGO_NET_OFFLINE=true`) from a git clone or worktree (it uses `git archive` to export pristine trees; in a source tarball without `.git`, run the direct Cargo commands below). It preflights Python >= 3.11 and installed toolchains/components (`default` + MSRV `1.85.0`), verifies zero external dependencies in `Cargo.toml`/`Cargo.lock`, tests clean `git archive` exports under `CHIMP_TS_STRICT_TREE=1`, builds `--release`, and validates byte-exact ratio SVG reproducibility and SVG provenance hygiene:
 
 ```bash
 ./scripts/verify.sh
-./scripts/verify.sh --bisect-range <base>..HEAD --expected-count 6
+./scripts/verify.sh --bisect-range <base>..HEAD --expected-count <N>
 ```
 
 Direct Cargo commands:

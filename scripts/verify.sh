@@ -153,9 +153,17 @@ run_bisect_range() {
     local -a commits=()
     mapfile -t commits <<< "$rev_list_out"
 
-    if [ -n "$expected_count" ] && [ "${#commits[@]}" -ne "$expected_count" ]; then
-        echo "FAIL: expected $expected_count commits in $range, found ${#commits[@]}" >&2
-        exit 1
+    if [ -n "$expected_count" ]; then
+        if [[ "$expected_count" =~ ^[0-9]+$ ]]; then
+            :
+        else
+            echo "FAIL: --expected-count must be a non-negative integer, got '$expected_count'" >&2
+            exit 2
+        fi
+        if [ "${#commits[@]}" -ne "$expected_count" ]; then
+            echo "FAIL: expected $expected_count commits in $range, found ${#commits[@]}" >&2
+            exit 1
+        fi
     fi
 
     local verified=0
@@ -269,6 +277,12 @@ while [ "$#" -gt 0 ]; do
                 exit 2
             fi
             EXPECTED_COUNT="$2"
+            if [[ "$EXPECTED_COUNT" =~ ^[0-9]+$ ]]; then
+                :
+            else
+                echo "FAIL: --expected-count must be a non-negative integer, got '$EXPECTED_COUNT'" >&2
+                exit 2
+            fi
             shift 2
             ;;
         *)

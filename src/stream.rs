@@ -467,6 +467,12 @@ fn index_byte_len_for_blocks(block_count: u32) -> Result<u64, Error> {
     Ok(total)
 }
 
+fn worst_block_frame_bytes(codec: StreamCodecId, count: u32) -> Result<u64, Error> {
+    let max_ts = u64::from(worst_ts_bytes(count)?);
+    let max_val = u64::from((codec.worst_val_bytes_fn())(count)?);
+    Ok((BLOCK_HEADER_BYTES as u64) + max_ts + max_val + (BLOCK_FOOTER_BYTES as u64))
+}
+
 fn encode_stream_block_frame(
     header: &StreamHeader,
     block_seq: u32,
@@ -593,6 +599,7 @@ fn serialize_stream_index(entries: &[StreamIndexEntry]) -> Result<(Vec<u8>, u32)
 pub struct StreamEncoder<W: Write> {
     sink: W,
     header: StreamHeader,
+    max_stream_bytes: u64,
     pending: Vec<SampleBits>,
     entries: Vec<StreamIndexEntry>,
     last_block_max_ts: Option<Timestamp>,
@@ -604,19 +611,46 @@ pub struct StreamEncoder<W: Write> {
 }
 
 impl<W: Write> StreamEncoder<W> {
-    /// Creates a new `StreamEncoder` and writes the 32-byte `CHIMPSF2` header immediately.
+    /// Creates a new `StreamEncoder` with the default `MAX_STREAM_BYTES` cap and writes
+    /// the 32-byte `CHIMPSF2` header immediately.
     pub fn new(
-        mut sink: W,
+        sink: W,
         ts_kind: TsKind,
         codec: StreamCodecId,
         block_capacity: u32,
     ) -> Result<Self, Error> {
+        Self::with_max_stream_bytes(sink, ts_kind, codec, block_capacity, MAX_STREAM_BYTES)
+    }
+
+    /// Creates a new `StreamEncoder` enforcing a caller-specified `max_stream_bytes` cap
+    /// (`MIN_STREAM_BYTES <= max_stream_bytes <= MAX_STREAM_BYTES`) and writes the 32-byte
+    /// `CHIMPSF2` header immediately.
+    pub fn with_max_stream_bytes(
+        mut sink: W,
+        ts_kind: TsKind,
+        codec: StreamCodecId,
+        block_capacity: u32,
+        max_stream_bytes: u64,
+    ) -> Result<Self, Error> {
+        if max_stream_bytes < MIN_STREAM_BYTES {
+            return Err(Error::InvalidArgument {
+                detail: format!("max_stream_bytes must be >= {MIN_STREAM_BYTES}"),
+            });
+        }
+        if max_stream_bytes > MAX_STREAM_BYTES {
+            return Err(Error::ResourceLimitExceeded {
+                limit: "MAX_STREAM_BYTES",
+                actual: max_stream_bytes,
+                max: MAX_STREAM_BYTES,
+            });
+        }
         let header = StreamHeader::new(ts_kind, codec, block_capacity)?;
         let hdr_bytes = header.to_bytes();
         sink.write_all(&hdr_bytes)?;
         Ok(Self {
             sink,
             header,
+            max_stream_bytes,
             pending: Vec::with_capacity(block_capacity as usize),
             entries: Vec::new(),
             last_block_max_ts: None,
@@ -630,6 +664,10 @@ impl<W: Write> StreamEncoder<W> {
 
     pub fn header(&self) -> &StreamHeader {
         &self.header
+    }
+
+    pub fn max_stream_bytes(&self) -> u64 {
+        self.max_stream_bytes
     }
 
     pub fn blocks_written(&self) -> u32 {
@@ -753,7 +791,7 @@ impl<W: Write> StreamEncoder<W> {
                 Error::ResourceLimitExceeded {
                     limit: "MAX_STREAM_BYTES",
                     actual: u64::MAX,
-                    max: MAX_STREAM_BYTES,
+                    max: self.max_stream_bytes,
                 },
             )?;
             running_seq += 1;
@@ -773,7 +811,7 @@ impl<W: Write> StreamEncoder<W> {
                     Error::ResourceLimitExceeded {
                         limit: "MAX_STREAM_BYTES",
                         actual: u64::MAX,
-                        max: MAX_STREAM_BYTES,
+                        max: self.max_stream_bytes,
                     },
                 )?;
                 running_seq += 1;
@@ -781,31 +819,30 @@ impl<W: Write> StreamEncoder<W> {
             }
         }
 
-        // Verify projected total sealed size stays within MAX_STREAM_BYTES before writing.
-        let index_bytes_after_flushes = index_byte_len_for_blocks(running_seq)?;
-        let min_extra_tail_bytes = if rem_len > 0 {
-            // Minimum possible tail block frame (72 + 8 + 8 + 8 = 96 B) + 72 B index entry.
-            (BLOCK_HEADER_BYTES as u64)
-                + 16
-                + (BLOCK_FOOTER_BYTES as u64)
-                + (STREAM_INDEX_ENTRY_BYTES as u64)
+        // Verify projected total sealed size stays within self.max_stream_bytes before writing.
+        // When samples remain buffered in `pending` (`rem_len > 0`), reserve the analytical
+        // worst-case tail block frame and its SFI1 index entry so `finish()` can never fail a
+        // byte cap already accepted by `push`/`push_batch`.
+        let index_bytes_at_finish = index_byte_len_for_blocks(blocks_needed_at_finish as u32)?;
+        let worst_tail_frame_bytes = if rem_len > 0 {
+            worst_block_frame_bytes(self.header.codec, rem_len as u32)?
         } else {
             0
         };
         let projected_total = running_offset
-            .checked_add(index_bytes_after_flushes)
+            .checked_add(worst_tail_frame_bytes)
+            .and_then(|v| v.checked_add(index_bytes_at_finish))
             .and_then(|v| v.checked_add(STREAM_FOOTER_BYTES as u64))
-            .and_then(|v| v.checked_add(min_extra_tail_bytes))
             .ok_or(Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
                 actual: u64::MAX,
-                max: MAX_STREAM_BYTES,
+                max: self.max_stream_bytes,
             })?;
-        if projected_total > MAX_STREAM_BYTES {
+        if projected_total > self.max_stream_bytes {
             return Err(Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
                 actual: projected_total,
-                max: MAX_STREAM_BYTES,
+                max: self.max_stream_bytes,
             });
         }
 
@@ -869,7 +906,7 @@ impl<W: Write> StreamEncoder<W> {
             Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
                 actual: u64::MAX,
-                max: MAX_STREAM_BYTES,
+                max: self.max_stream_bytes,
             },
         )?;
         let index_bytes = index_byte_len_for_blocks(block_seq + 1)?;
@@ -879,13 +916,13 @@ impl<W: Write> StreamEncoder<W> {
             .ok_or(Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
                 actual: u64::MAX,
-                max: MAX_STREAM_BYTES,
+                max: self.max_stream_bytes,
             })?;
-        if projected_total > MAX_STREAM_BYTES {
+        if projected_total > self.max_stream_bytes {
             return Err(Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
                 actual: projected_total,
-                max: MAX_STREAM_BYTES,
+                max: self.max_stream_bytes,
             });
         }
 
@@ -926,13 +963,13 @@ impl<W: Write> StreamEncoder<W> {
             .ok_or(Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
                 actual: u64::MAX,
-                max: MAX_STREAM_BYTES,
+                max: self.max_stream_bytes,
             })?;
-        if final_len > MAX_STREAM_BYTES {
+        if final_len > self.max_stream_bytes {
             return Err(Error::ResourceLimitExceeded {
                 limit: "MAX_STREAM_BYTES",
                 actual: final_len,
-                max: MAX_STREAM_BYTES,
+                max: self.max_stream_bytes,
             });
         }
 
@@ -2301,4 +2338,117 @@ fn append_exact_bounded<R: Read>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TailCapturingSink {
+        bytes_written: u64,
+        tail: [u8; STREAM_FOOTER_BYTES],
+    }
+
+    impl TailCapturingSink {
+        fn new() -> Self {
+            Self {
+                bytes_written: 0,
+                tail: [0u8; STREAM_FOOTER_BYTES],
+            }
+        }
+    }
+
+    impl Write for TailCapturingSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let n = buf.len();
+            if n >= STREAM_FOOTER_BYTES {
+                self.tail.copy_from_slice(&buf[n - STREAM_FOOTER_BYTES..n]);
+            } else if n > 0 {
+                self.tail.copy_within(n..STREAM_FOOTER_BYTES, 0);
+                self.tail[STREAM_FOOTER_BYTES - n..].copy_from_slice(buf);
+            }
+            self.bytes_written += n as u64;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stream_encoder_default_max_stream_bytes_boundary_chimp128_and_gorilla() {
+        // Directly exercises `StreamEncoder::new` at the literal `MAX_STREAM_BYTES` (256 MiB)
+        // boundary for both Chimp128 (capacity 65,536) and Gorilla (capacity 4,096) by advancing
+        // `current_offset` near 256 MiB, pushing 1-by-1 across a full block into a pending tail
+        // until `ResourceLimitExceeded`, and proving `finish()` seals cleanly with a valid footer.
+        let cases = [
+            (StreamCodecId::Chimp128, MAX_BLOCK_SAMPLES, 1_500_000u64),
+            (StreamCodecId::Gorilla, 4_096u32, 120_000u64),
+        ];
+
+        for (codec, block_cap, headroom) in cases {
+            let mut enc =
+                StreamEncoder::new(TailCapturingSink::new(), TsKind::I64, codec, block_cap)
+                    .expect("create default encoder");
+            assert_eq!(enc.max_stream_bytes(), MAX_STREAM_BYTES);
+            let header_crc = enc.header().header_crc32c;
+
+            // Simulate prior committed blocks bringing the stream close to MAX_STREAM_BYTES.
+            let simulated_prior = MAX_STREAM_BYTES - headroom - (STREAM_HEADER_BYTES as u64);
+            enc.current_offset += simulated_prior;
+            enc.sink.bytes_written += simulated_prior;
+
+            let mut state = 0x5151_A2A2_0000_0001u64 ^ u64::from(block_cap);
+            let mut ts = 1_000i64;
+            let mut accepted: u64 = 0;
+
+            loop {
+                state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                let mut z = state;
+                z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                let val = z ^ (z >> 31);
+                ts += 10;
+
+                match enc.push(SampleBits {
+                    ts: Timestamp::I64(ts),
+                    value_bits: val,
+                }) {
+                    Ok(()) => accepted += 1,
+                    Err(err) => {
+                        assert!(matches!(
+                            err,
+                            Error::ResourceLimitExceeded {
+                                limit: "MAX_STREAM_BYTES",
+                                actual,
+                                max,
+                            } if actual > max && max == MAX_STREAM_BYTES
+                        ));
+                        assert_eq!(err.exit_code(), 2);
+                        assert!(!enc.is_poisoned());
+                        break;
+                    }
+                }
+            }
+
+            assert!(enc.blocks_written() >= 1 && enc.pending_len() > 0);
+            let expected_blocks = enc.blocks_written() + 1;
+            let (sink, stats) = enc
+                .finish()
+                .expect("finish must seal pending tail at MAX_STREAM_BYTES");
+            assert_eq!(stats.file_bytes, sink.bytes_written);
+            assert!(stats.file_bytes <= MAX_STREAM_BYTES);
+            assert_eq!(stats.blocks_written, expected_blocks);
+            assert_eq!(stats.samples_written, accepted);
+
+            let footer = parse_stream_footer(&sink.tail).expect("valid SFE1 footer");
+            assert_eq!(footer.block_count, expected_blocks);
+            assert_eq!(footer.stream_header_crc32c, header_crc);
+            assert_eq!(
+                footer.index_offset + u64::from(footer.index_byte_len),
+                stats.file_bytes - (STREAM_FOOTER_BYTES as u64)
+            );
+        }
+    }
 }

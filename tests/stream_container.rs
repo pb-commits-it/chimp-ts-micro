@@ -7,9 +7,9 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use chimp_ts_micro::{
     crc32c, Error, SampleBits, StoreReader, StoreWriter, StreamCodecId, StreamDecoder,
     StreamEncoder, StreamFooter, StreamHeader, StreamReader, Timestamp, TsKind, BLOCK_FLAG_ALL_NAN,
-    BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NEG_ZERO, CANONICAL_QNAN_BITS, MAX_STREAM_BLOCKS,
-    MAX_STREAM_BYTES, MAX_STREAM_INDEX_BYTES, MIN_STREAM_BYTES, STREAM_FOOTER_BYTES,
-    STREAM_HEADER_BYTES, STREAM_INDEX_ENTRY_BYTES, STREAM_INDEX_HEADER_BYTES,
+    BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NEG_ZERO, CANONICAL_QNAN_BITS, MAX_BLOCK_SAMPLES,
+    MAX_STREAM_BLOCKS, MAX_STREAM_BYTES, MAX_STREAM_INDEX_BYTES, MIN_STREAM_BYTES,
+    STREAM_FOOTER_BYTES, STREAM_HEADER_BYTES, STREAM_INDEX_ENTRY_BYTES, STREAM_INDEX_HEADER_BYTES,
     STREAM_INDEX_OVERHEAD_BYTES,
 };
 
@@ -1103,4 +1103,260 @@ fn stream_encoder_failing_sink_poisoning_and_unsealed_drop() {
     .unwrap_err();
     assert_eq!(dec_err.exit_code(), 1);
     assert!(matches!(dec_err, Error::TruncatedStream { .. }));
+}
+
+#[test]
+fn stream_encoder_byte_cap_tail_reservation_seals_and_decodes_losslessly() {
+    // 1. Constructor bounds on StreamEncoder::with_max_stream_bytes.
+    let err_low = StreamEncoder::with_max_stream_bytes(
+        Vec::new(),
+        TsKind::I64,
+        StreamCodecId::Chimp128,
+        16,
+        MIN_STREAM_BYTES - 1,
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(err_low, Error::InvalidArgument { .. }));
+    assert_eq!(err_low.exit_code(), 2);
+
+    let err_high = StreamEncoder::with_max_stream_bytes(
+        Vec::new(),
+        TsKind::I64,
+        StreamCodecId::Chimp128,
+        16,
+        MAX_STREAM_BYTES + 1,
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        err_high,
+        Error::ResourceLimitExceeded {
+            limit: "MAX_STREAM_BYTES",
+            ..
+        }
+    ));
+    assert_eq!(err_high.exit_code(), 2);
+
+    // Exact MIN_STREAM_BYTES (84 B) rejects first push cleanly and still seals an 84 B empty stream.
+    let mut min_enc = StreamEncoder::with_max_stream_bytes(
+        Vec::new(),
+        TsKind::I64,
+        StreamCodecId::Chimp128,
+        16,
+        MIN_STREAM_BYTES,
+    )
+    .unwrap();
+    assert_eq!(min_enc.max_stream_bytes(), MIN_STREAM_BYTES);
+    let first_err = min_enc
+        .push(SampleBits {
+            ts: Timestamp::I64(1),
+            value_bits: 1.0f64.to_bits(),
+        })
+        .unwrap_err();
+    assert!(matches!(
+        first_err,
+        Error::ResourceLimitExceeded {
+            limit: "MAX_STREAM_BYTES",
+            max,
+            ..
+        } if max == MIN_STREAM_BYTES
+    ));
+    assert!(!min_enc.is_poisoned());
+    let (empty_raw, empty_stats) = min_enc.finish().unwrap();
+    assert_eq!(empty_raw.len() as u64, MIN_STREAM_BYTES);
+    assert_eq!(empty_stats.file_bytes, MIN_STREAM_BYTES);
+    assert_eq!(empty_stats.samples_written, 0);
+    assert!(StreamReader::open(Cursor::new(empty_raw.clone()))
+        .unwrap()
+        .verify_all()
+        .is_ok());
+    assert!(
+        StreamDecoder::with_max_stream_bytes(Cursor::new(empty_raw), MIN_STREAM_BYTES)
+            .unwrap()
+            .verify_all()
+            .is_ok()
+    );
+
+    // 2. Push 1-by-1 to tight byte caps across Chimp128 (cap 65,536), Gorilla (cap 4,096),
+    //    and Patas (cap 256), proving:
+    //    - the rejecting push fails cleanly with ResourceLimitExceeded without poisoning,
+    //    - pending samples remain intact,
+    //    - finish() succeeds with file_bytes <= cap, and
+    //    - BOTH StreamReader and StreamDecoder decode EVERY accepted sample bit-exact!
+    let cases = [
+        (
+            StreamCodecId::Chimp128,
+            MAX_BLOCK_SAMPLES,
+            2_000_000u64,
+            0xCAFE_0001u64,
+        ),
+        (StreamCodecId::Gorilla, 4_096u32, 100_000u64, 0xCAFE_0002u64),
+        (StreamCodecId::Patas, 256u32, 10_000u64, 0xCAFE_0003u64),
+    ];
+
+    for (codec, block_cap, cap_bytes, seed) in cases {
+        let mut rng = SplitMix64::new(seed);
+        let mut enc = StreamEncoder::with_max_stream_bytes(
+            Vec::new(),
+            TsKind::I64,
+            codec,
+            block_cap,
+            cap_bytes,
+        )
+        .expect("create capped encoder");
+
+        let mut accepted: Vec<SampleBits> = Vec::new();
+        let mut ts: i64 = 1_000;
+
+        loop {
+            let sample = SampleBits {
+                ts: Timestamp::I64(ts),
+                value_bits: rng.next_u64(),
+            };
+            ts += 10;
+
+            let offset_before = enc.bytes_written();
+            let pending_before = enc.pending_len();
+            match enc.push(sample) {
+                Ok(()) => accepted.push(sample),
+                Err(err) => {
+                    assert!(
+                        matches!(
+                            err,
+                            Error::ResourceLimitExceeded {
+                                limit: "MAX_STREAM_BYTES",
+                                actual,
+                                max,
+                            } if actual > max && max == cap_bytes
+                        ),
+                        "{codec:?} unexpected error: {err:?}"
+                    );
+                    assert_eq!(err.exit_code(), 2);
+                    assert!(!enc.is_poisoned());
+                    assert_eq!(enc.bytes_written(), offset_before);
+                    assert_eq!(enc.pending_len(), pending_before);
+                    break;
+                }
+            }
+        }
+
+        assert!(
+            enc.blocks_written() >= 1 && enc.pending_len() > 0,
+            "{codec:?} expected >=1 full block and non-empty pending tail, got blocks={} pending={}",
+            enc.blocks_written(),
+            enc.pending_len()
+        );
+        let expected_blocks_at_finish = enc.blocks_written() + 1;
+
+        // Also prove an over-cap push_batch is rejected atomically without poisoning.
+        let batch_err = enc
+            .push_batch(&[
+                SampleBits {
+                    ts: Timestamp::I64(ts + 10),
+                    value_bits: rng.next_u64(),
+                },
+                SampleBits {
+                    ts: Timestamp::I64(ts + 20),
+                    value_bits: rng.next_u64(),
+                },
+            ])
+            .unwrap_err();
+        assert!(matches!(
+            batch_err,
+            Error::ResourceLimitExceeded {
+                limit: "MAX_STREAM_BYTES",
+                ..
+            }
+        ));
+        assert!(!enc.is_poisoned());
+
+        let (raw, stats) = enc
+            .finish()
+            .expect("finish must seal every accepted sample");
+        assert_eq!(raw.len() as u64, stats.file_bytes);
+        assert!(
+            stats.file_bytes <= cap_bytes,
+            "{codec:?} sealed {} > cap {}",
+            stats.file_bytes,
+            cap_bytes
+        );
+        assert_eq!(stats.blocks_written, expected_blocks_at_finish);
+        assert_eq!(stats.samples_written, accepted.len() as u64);
+
+        // Lossless decode verification via seekable StreamReader.
+        let mut sr = StreamReader::open(Cursor::new(raw.clone())).expect("open sealed stream");
+        let vrep = sr.verify_all().expect("verify sealed stream");
+        assert_eq!(vrep.samples_verified, accepted.len() as u64);
+        assert_eq!(vrep.file_bytes, stats.file_bytes);
+        let (rows, _) = sr
+            .query_bits(accepted[0].ts, accepted[accepted.len() - 1].ts)
+            .expect("query all accepted samples");
+        assert_eq!(rows, accepted, "{codec:?} StreamReader lossless mismatch");
+
+        // Lossless decode verification via forward-only StreamDecoder.
+        let dec = StreamDecoder::with_max_stream_bytes(
+            PipeOnlyReader {
+                inner: Cursor::new(raw),
+            },
+            cap_bytes,
+        )
+        .expect("init forward decoder");
+        let (dec_rows, dec_rep) = dec.decode_all().expect("decode_all sealed stream");
+        assert_eq!(dec_rep, vrep);
+        assert_eq!(
+            dec_rows, accepted,
+            "{codec:?} StreamDecoder lossless mismatch"
+        );
+    }
+
+    // 3. Verify explicit flush_block() after hitting the worst-case tail reservation on a
+    //    highly compressible steady series frees the unused worst-case slack so more samples
+    //    can be pushed and finish() still seals and decodes every accepted sample losslessly.
+    let mut steady_enc = StreamEncoder::with_max_stream_bytes(
+        Vec::new(),
+        TsKind::I64,
+        StreamCodecId::Gorilla,
+        4_096,
+        8_000,
+    )
+    .unwrap();
+    let mut steady_accepted = Vec::new();
+    let mut sts = 100i64;
+    loop {
+        let s = SampleBits {
+            ts: Timestamp::I64(sts),
+            value_bits: 42.0f64.to_bits(),
+        };
+        sts += 10;
+        match steady_enc.push(s) {
+            Ok(()) => steady_accepted.push(s),
+            Err(Error::ResourceLimitExceeded {
+                limit: "MAX_STREAM_BYTES",
+                ..
+            }) => break,
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+    }
+    assert!(steady_enc.pending_len() > 0);
+    assert!(steady_enc.flush_block().unwrap().is_some());
+    // After flushing the tiny compressed block, additional samples now fit cleanly.
+    let extra = SampleBits {
+        ts: Timestamp::I64(sts + 10),
+        value_bits: (-0.0f64).to_bits(),
+    };
+    steady_enc.push(extra).unwrap();
+    steady_accepted.push(extra);
+    let (steady_raw, steady_stats) = steady_enc.finish().unwrap();
+    assert!(steady_stats.file_bytes <= 8_000);
+    let (decoded_steady, _) = StreamDecoder::with_max_stream_bytes(
+        PipeOnlyReader {
+            inner: Cursor::new(steady_raw),
+        },
+        8_000,
+    )
+    .unwrap()
+    .decode_all()
+    .unwrap();
+    assert_eq!(decoded_steady, steady_accepted);
 }
