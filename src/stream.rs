@@ -6,17 +6,19 @@ use crate::crc32c::{crc32c, Crc32cHasher};
 use crate::dod::{decode_dod, encode_dod};
 use crate::error::Error;
 use crate::format::{
-    compute_zone_map, fold_zone_map_aggregate, parse_block_header_with_magic, worst_ts_bytes,
-    worst_val_bytes, BlockHeader, RangeAggregate, SampleBits, Timestamp, TimestampIndex,
-    TimestampSpan, TsKind, ZoneMapSegment, BLOCK_FLAGS_RESERVED_MASK, BLOCK_FLAG_ALL_NAN,
-    BLOCK_FLAG_HAS_INF, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NEG_ZERO, BLOCK_FLAG_HAS_SUBNORMAL,
-    BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES, CANONICAL_QNAN_BITS, FORMAT_VERSION,
-    MAX_BLOCK_PAYLOAD_BYTES, MAX_BLOCK_SAMPLES, MAX_QUERY_RESULT_SAMPLES, MAX_STREAM_BLOCKS,
-    MAX_STREAM_BYTES, MAX_STREAM_INDEX_BYTES, MAX_TS_DELTA, MIN_BLOCK_PAYLOAD_BYTES,
-    STREAM_BLOCK_MAGIC, STREAM_COMMIT_MAGIC, STREAM_FOOTER_BYTES, STREAM_FOOTER_MAGIC,
-    STREAM_HEADER_BYTES, STREAM_INDEX_ENTRY_BYTES, STREAM_INDEX_HEADER_BYTES, STREAM_INDEX_MAGIC,
-    STREAM_INDEX_OVERHEAD_BYTES, STREAM_MAGIC,
+    compute_zone_map, fold_zone_map_aggregate, parse_block_header_with_magic, worst_gorilla_bytes,
+    worst_patas_bytes, worst_ts_bytes, worst_val_bytes, BlockHeader, RangeAggregate, SampleBits,
+    Timestamp, TimestampIndex, TimestampSpan, TsKind, ZoneMapSegment, BLOCK_FLAGS_RESERVED_MASK,
+    BLOCK_FLAG_ALL_NAN, BLOCK_FLAG_HAS_INF, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NEG_ZERO,
+    BLOCK_FLAG_HAS_SUBNORMAL, BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES, CANONICAL_QNAN_BITS,
+    FORMAT_VERSION, MAX_BLOCK_PAYLOAD_BYTES, MAX_BLOCK_SAMPLES, MAX_QUERY_RESULT_SAMPLES,
+    MAX_STREAM_BLOCKS, MAX_STREAM_BYTES, MAX_STREAM_INDEX_BYTES, MAX_TS_DELTA,
+    MIN_BLOCK_PAYLOAD_BYTES, STREAM_BLOCK_MAGIC, STREAM_COMMIT_MAGIC, STREAM_FOOTER_BYTES,
+    STREAM_FOOTER_MAGIC, STREAM_HEADER_BYTES, STREAM_INDEX_ENTRY_BYTES, STREAM_INDEX_HEADER_BYTES,
+    STREAM_INDEX_MAGIC, STREAM_INDEX_OVERHEAD_BYTES, STREAM_MAGIC,
 };
+use crate::gorilla::{decode_gorilla, encode_gorilla};
+use crate::patas::{decode_patas, encode_patas};
 use crate::store::QueryStats;
 
 /// Minimum byte length of a valid sealed `CHIMPSF2` container (empty 0-block stream):
@@ -28,18 +30,24 @@ pub const MIN_STREAM_BYTES: u64 =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamCodecId {
     Chimp128,
+    Gorilla,
+    Patas,
 }
 
 impl StreamCodecId {
     pub fn to_wire_u8(self) -> u8 {
         match self {
             StreamCodecId::Chimp128 => 0,
+            StreamCodecId::Gorilla => 1,
+            StreamCodecId::Patas => 2,
         }
     }
 
     pub fn from_wire_u8(codec_id: u8) -> Result<Self, Error> {
         match codec_id {
             0 => Ok(StreamCodecId::Chimp128),
+            1 => Ok(StreamCodecId::Gorilla),
+            2 => Ok(StreamCodecId::Patas),
             _ => Err(Error::UnsupportedCodec { codec_id }),
         }
     }
@@ -47,24 +55,32 @@ impl StreamCodecId {
     pub fn as_str(self) -> &'static str {
         match self {
             StreamCodecId::Chimp128 => "chimp128",
+            StreamCodecId::Gorilla => "gorilla",
+            StreamCodecId::Patas => "patas",
         }
     }
 
     pub(crate) fn worst_val_bytes_fn(self) -> fn(u32) -> Result<u32, Error> {
         match self {
             StreamCodecId::Chimp128 => worst_val_bytes,
+            StreamCodecId::Gorilla => worst_gorilla_bytes,
+            StreamCodecId::Patas => worst_patas_bytes,
         }
     }
 
     pub(crate) fn encode_values(self, values: &[u64]) -> Result<Vec<u8>, Error> {
         match self {
             StreamCodecId::Chimp128 => encode_chimp128(values),
+            StreamCodecId::Gorilla => encode_gorilla(values),
+            StreamCodecId::Patas => encode_patas(values),
         }
     }
 
     pub(crate) fn decode_values(self, bytes: &[u8], count: u32) -> Result<Vec<u64>, Error> {
         match self {
             StreamCodecId::Chimp128 => decode_chimp128(bytes, count),
+            StreamCodecId::Gorilla => decode_gorilla(bytes, count),
+            StreamCodecId::Patas => decode_patas(bytes, count),
         }
     }
 }

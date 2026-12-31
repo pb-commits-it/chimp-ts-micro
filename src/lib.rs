@@ -7,32 +7,41 @@
 //! three-level CRC-32C integrity, exact `[t0, t1]` zero-decode predicate pruning,
 //! and fail-closed torn-tail refusal on reopen.
 
+pub mod benchmark;
 mod bits;
 mod chimp128;
 mod crc32c;
 mod dod;
 mod error;
 mod format;
+mod gorilla;
+mod patas;
 mod store;
 mod stream;
 
+pub use crate::benchmark::{
+    generate_dataset, run_comparative_benchmark, BenchConfig, BenchDatasetKind, BenchmarkReport,
+    CodecMetric, DatasetBenchResult, MAX_BENCH_ITERATIONS, MAX_BENCH_SAMPLES,
+};
 pub use crate::chimp128::{decode_chimp128, encode_chimp128};
 pub use crate::crc32c::crc32c;
 pub use crate::dod::{decode_dod, encode_dod};
 pub use crate::error::Error;
 pub use crate::format::{
-    parse_block_header, parse_file_header, worst_ts_bytes, worst_val_bytes, BlockDirectoryEntry,
-    BlockHeader, FileHeader, RangeAggregate, SampleBits, Timestamp, TsKind,
-    BLOCK_FLAGS_RESERVED_MASK, BLOCK_FLAG_ALL_NAN, BLOCK_FLAG_HAS_INF, BLOCK_FLAG_HAS_NAN,
-    BLOCK_FLAG_HAS_NEG_ZERO, BLOCK_FLAG_HAS_SUBNORMAL, BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES,
-    BLOCK_MAGIC, CANONICAL_QNAN_BITS, COMMIT_MAGIC, DEFAULT_BLOCK_SAMPLES, FILE_HEADER_BYTES,
-    FILE_MAGIC, FORMAT_VERSION, MAX_BLOCKS_PER_FILE, MAX_BLOCK_PAYLOAD_BYTES, MAX_BLOCK_SAMPLES,
-    MAX_CLI_INPUT_BYTES, MAX_CLI_LINES, MAX_FILE_BYTES, MAX_QUERY_RESULT_SAMPLES,
-    MAX_STREAM_BLOCKS, MAX_STREAM_BYTES, MAX_STREAM_INDEX_BYTES, MAX_TS_DELTA,
-    MIN_BLOCK_PAYLOAD_BYTES, STREAM_BLOCK_MAGIC, STREAM_COMMIT_MAGIC, STREAM_FOOTER_BYTES,
-    STREAM_FOOTER_MAGIC, STREAM_HEADER_BYTES, STREAM_INDEX_ENTRY_BYTES, STREAM_INDEX_HEADER_BYTES,
-    STREAM_INDEX_MAGIC, STREAM_INDEX_OVERHEAD_BYTES, STREAM_MAGIC,
+    parse_block_header, parse_file_header, worst_gorilla_bytes, worst_patas_bytes, worst_ts_bytes,
+    worst_val_bytes, worst_val_bytes_for_codec, BlockDirectoryEntry, BlockHeader, FileHeader,
+    RangeAggregate, SampleBits, Timestamp, TsKind, BLOCK_FLAGS_RESERVED_MASK, BLOCK_FLAG_ALL_NAN,
+    BLOCK_FLAG_HAS_INF, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NEG_ZERO, BLOCK_FLAG_HAS_SUBNORMAL,
+    BLOCK_FOOTER_BYTES, BLOCK_HEADER_BYTES, BLOCK_MAGIC, CANONICAL_QNAN_BITS, COMMIT_MAGIC,
+    DEFAULT_BLOCK_SAMPLES, FILE_HEADER_BYTES, FILE_MAGIC, FORMAT_VERSION, MAX_BLOCKS_PER_FILE,
+    MAX_BLOCK_PAYLOAD_BYTES, MAX_BLOCK_SAMPLES, MAX_CLI_INPUT_BYTES, MAX_CLI_LINES, MAX_FILE_BYTES,
+    MAX_QUERY_RESULT_SAMPLES, MAX_STREAM_BLOCKS, MAX_STREAM_BYTES, MAX_STREAM_INDEX_BYTES,
+    MAX_TS_DELTA, MIN_BLOCK_PAYLOAD_BYTES, STREAM_BLOCK_MAGIC, STREAM_COMMIT_MAGIC,
+    STREAM_FOOTER_BYTES, STREAM_FOOTER_MAGIC, STREAM_HEADER_BYTES, STREAM_INDEX_ENTRY_BYTES,
+    STREAM_INDEX_HEADER_BYTES, STREAM_INDEX_MAGIC, STREAM_INDEX_OVERHEAD_BYTES, STREAM_MAGIC,
 };
+pub use crate::gorilla::{decode_gorilla, encode_gorilla};
+pub use crate::patas::{decode_patas, encode_patas};
 pub use crate::store::{
     QueryStats, StoreQueryIter, StoreReader, StoreWriter, SyncWrite, VerifyReport,
 };

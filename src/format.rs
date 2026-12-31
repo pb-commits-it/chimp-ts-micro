@@ -289,6 +289,55 @@ pub fn worst_val_bytes(count: u32) -> Result<u32, Error> {
     }
 }
 
+/// Analytical worst-case Gorilla float64 value payload bytes for `count` samples.
+pub fn worst_gorilla_bytes(count: u32) -> Result<u32, Error> {
+    if count == 0 {
+        return Err(Error::EmptyInput);
+    }
+    if count > MAX_BLOCK_SAMPLES {
+        return Err(Error::ResourceLimitExceeded {
+            limit: "MAX_BLOCK_SAMPLES",
+            actual: u64::from(count),
+            max: u64::from(MAX_BLOCK_SAMPLES),
+        });
+    }
+    if count == 1 {
+        Ok(8)
+    } else {
+        let bits = 64u64 + 77u64 * (u64::from(count) - 1);
+        Ok(bits.div_ceil(8) as u32)
+    }
+}
+
+/// Analytical worst-case Patas float64 value payload bytes for `count` samples.
+pub fn worst_patas_bytes(count: u32) -> Result<u32, Error> {
+    if count == 0 {
+        return Err(Error::EmptyInput);
+    }
+    if count > MAX_BLOCK_SAMPLES {
+        return Err(Error::ResourceLimitExceeded {
+            limit: "MAX_BLOCK_SAMPLES",
+            actual: u64::from(count),
+            max: u64::from(MAX_BLOCK_SAMPLES),
+        });
+    }
+    if count == 1 {
+        Ok(8)
+    } else {
+        Ok((8u64 + 10u64 * (u64::from(count) - 1)) as u32)
+    }
+}
+
+/// Dispatches analytical worst-case value payload bytes by wire `codec_id`.
+pub fn worst_val_bytes_for_codec(codec_id: u8, count: u32) -> Result<u32, Error> {
+    match codec_id {
+        0 => worst_val_bytes(count),
+        1 => worst_gorilla_bytes(count),
+        2 => worst_patas_bytes(count),
+        _ => Err(Error::UnsupportedCodec { codec_id }),
+    }
+}
+
 /// Parses and validates a 32-byte file header.
 pub fn parse_file_header(buf: &[u8; FILE_HEADER_BYTES]) -> Result<FileHeader, Error> {
     if buf[0..8] != FILE_MAGIC {
