@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Measured release throughput and fast-path speedup comparison">
+  <rect x="0" y="0" width="960" height="540" fill="#f8fafc" rx="10" ry="10" />
+  <g font-family="ui-sans-serif, system-ui, -apple-system, sans-serif">
+    <text x="28" y="38" font-size="20" font-weight="700" fill="#0f172a">chimp-ts-micro v0.2.0 · Measured Release Throughput &amp; Safe Fast-Path Speedup</text>
+    <text x="28" y="59" font-size="11.5" fill="#475569">Provenance: AMD Ryzen 7 9700X 8-Core Processor (16 logical CPUs) · Linux x86_64 · rustc 1.100.1 (20ddd0171 2026-11-25) · samples=32768, block_capacity=256, iterations=5</text>
+    <text x="28" y="92" font-size="14" font-weight="700" fill="#0f172a">Mean Codec Throughput (5 Workloads, M samples/s)</text>
+    <rect x="28" y="102" width="12" height="10" fill="#2563eb" rx="2" ry="2" />
+    <text x="45" y="111" font-size="11" fill="#334155">Encode</text>
+    <rect x="108" y="102" width="12" height="10" fill="#0d9488" rx="2" ry="2" />
+    <text x="125" y="111" font-size="11" fill="#334155">Decode</text>
+    <line x1="128.0" y1="126" x2="128.0" y2="370" stroke="#e2e8f0" stroke-width="1" />
+    <text x="128.0" y="388" text-anchor="middle" font-size="10.5" fill="#475569">0</text>
+    <line x1="213.0" y1="126" x2="213.0" y2="370" stroke="#e2e8f0" stroke-width="1" />
+    <text x="213.0" y="388" text-anchor="middle" font-size="10.5" fill="#475569">150</text>
+    <line x1="298.0" y1="126" x2="298.0" y2="370" stroke="#e2e8f0" stroke-width="1" />
+    <text x="298.0" y="388" text-anchor="middle" font-size="10.5" fill="#475569">300</text>
+    <line x1="383.0" y1="126" x2="383.0" y2="370" stroke="#e2e8f0" stroke-width="1" />
+    <text x="383.0" y="388" text-anchor="middle" font-size="10.5" fill="#475569">450</text>
+    <line x1="468.0" y1="126" x2="468.0" y2="370" stroke="#e2e8f0" stroke-width="1" />
+    <text x="468.0" y="388" text-anchor="middle" font-size="10.5" fill="#475569">600</text>
+    <text x="118" y="160" text-anchor="end" font-size="13" font-weight="600" fill="#0f172a">Gorilla</text>
+    <rect x="128" y="132" width="281.1" height="22" fill="#2563eb" rx="2" ry="2" />
+    <text x="415.1" y="147" font-size="11" font-weight="600" fill="#1e293b">496.1 Ms/s</text>
+    <rect x="128" y="160" width="272.3" height="22" fill="#0d9488" rx="2" ry="2" />
+    <text x="406.3" y="175" font-size="11" font-weight="600" fill="#1e293b">480.6 Ms/s</text>
+    <text x="118" y="244" text-anchor="end" font-size="13" font-weight="600" fill="#0f172a">Chimp128</text>
+    <rect x="128" y="216" width="129.4" height="22" fill="#2563eb" rx="2" ry="2" />
+    <text x="263.4" y="231" font-size="11" font-weight="600" fill="#1e293b">228.4 Ms/s</text>
+    <rect x="128" y="244" width="131.4" height="22" fill="#0d9488" rx="2" ry="2" />
+    <text x="265.4" y="259" font-size="11" font-weight="600" fill="#1e293b">231.9 Ms/s</text>
+    <text x="118" y="328" text-anchor="end" font-size="13" font-weight="600" fill="#0f172a">Patas</text>
+    <rect x="128" y="300" width="227.1" height="22" fill="#2563eb" rx="2" ry="2" />
+    <text x="361.1" y="315" font-size="11" font-weight="600" fill="#1e293b">400.8 Ms/s</text>
+    <rect x="128" y="328" width="159.6" height="22" fill="#0d9488" rx="2" ry="2" />
+    <text x="293.6" y="343" font-size="11" font-weight="600" fill="#1e293b">281.6 Ms/s</text>
+    <text x="530" y="92" font-size="14" font-weight="700" fill="#0f172a">Safe Fast-Path Speedup vs Scalar (x)</text>
+    <rect x="530" y="102" width="12" height="10" fill="#7c3aed" rx="2" ry="2" />
+    <text x="547" y="111" font-size="11" fill="#334155">Encode / Hash</text>
+    <rect x="648" y="102" width="12" height="10" fill="#059669" rx="2" ry="2" />
+    <text x="665" y="111" font-size="11" fill="#334155">Decode</text>
+    <line x1="615.0" y1="126" x2="615.0" y2="402" stroke="#e2e8f0" stroke-width="1" />
+    <text x="615.0" y="420" text-anchor="middle" font-size="10.5" fill="#475569">0.0x</text>
+    <line x1="682.5" y1="126" x2="682.5" y2="402" stroke="#e2e8f0" stroke-width="1" />
+    <text x="682.5" y="420" text-anchor="middle" font-size="10.5" fill="#475569">1.5x</text>
+    <line x1="750.0" y1="126" x2="750.0" y2="402" stroke="#e2e8f0" stroke-width="1" />
+    <text x="750.0" y="420" text-anchor="middle" font-size="10.5" fill="#475569">3.0x</text>
+    <line x1="817.5" y1="126" x2="817.5" y2="402" stroke="#e2e8f0" stroke-width="1" />
+    <text x="817.5" y="420" text-anchor="middle" font-size="10.5" fill="#475569">4.5x</text>
+    <line x1="885.0" y1="126" x2="885.0" y2="402" stroke="#e2e8f0" stroke-width="1" />
+    <text x="885.0" y="420" text-anchor="middle" font-size="10.5" fill="#475569">6.0x</text>
+    <line x1="660.0" y1="126" x2="660.0" y2="402" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 3" />
+    <text x="605" y="154" text-anchor="end" font-size="12.5" font-weight="600" fill="#0f172a">DoD</text>
+    <rect x="615" y="132" width="54.1" height="16" fill="#7c3aed" rx="2" ry="2" />
+    <text x="674.1" y="144" font-size="10.5" font-weight="600" fill="#1e293b">1.20x</text>
+    <rect x="615" y="152" width="39.5" height="16" fill="#059669" rx="2" ry="2" />
+    <text x="659.5" y="164" font-size="10.5" font-weight="600" fill="#1e293b">0.88x</text>
+    <text x="605" y="210" text-anchor="end" font-size="12.5" font-weight="600" fill="#0f172a">Gorilla</text>
+    <rect x="615" y="188" width="45.8" height="16" fill="#7c3aed" rx="2" ry="2" />
+    <text x="665.8" y="200" font-size="10.5" font-weight="600" fill="#1e293b">1.02x</text>
+    <rect x="615" y="208" width="74.2" height="16" fill="#059669" rx="2" ry="2" />
+    <text x="694.2" y="220" font-size="10.5" font-weight="600" fill="#1e293b">1.65x</text>
+    <text x="605" y="266" text-anchor="end" font-size="12.5" font-weight="600" fill="#0f172a">Chimp128</text>
+    <rect x="615" y="244" width="85.6" height="16" fill="#7c3aed" rx="2" ry="2" />
+    <text x="705.6" y="256" font-size="10.5" font-weight="600" fill="#1e293b">1.90x</text>
+    <rect x="615" y="264" width="101.3" height="16" fill="#059669" rx="2" ry="2" />
+    <text x="721.3" y="276" font-size="10.5" font-weight="600" fill="#1e293b">2.25x</text>
+    <text x="605" y="322" text-anchor="end" font-size="12.5" font-weight="600" fill="#0f172a">Patas</text>
+    <rect x="615" y="300" width="69.9" height="16" fill="#7c3aed" rx="2" ry="2" />
+    <text x="689.9" y="312" font-size="10.5" font-weight="600" fill="#1e293b">1.55x</text>
+    <rect x="615" y="320" width="62.5" height="16" fill="#059669" rx="2" ry="2" />
+    <text x="682.5" y="332" font-size="10.5" font-weight="600" fill="#1e293b">1.39x</text>
+    <text x="605" y="378" text-anchor="end" font-size="12.5" font-weight="600" fill="#0f172a">CRC-32C</text>
+    <rect x="615" y="356" width="205.1" height="16" fill="#7c3aed" rx="2" ry="2" />
+    <text x="825.1" y="368" font-size="10.5" font-weight="600" fill="#1e293b">4.56x</text>
+    <rect x="615" y="376" width="205.1" height="16" fill="#059669" rx="2" ry="2" />
+    <text x="825.1" y="388" font-size="10.5" font-weight="600" fill="#1e293b">4.56x</text>
+    <text x="28" y="492" font-size="11" fill="#475569">Safe Rust (#![forbid(unsafe_code)], zero SIMD intrinsics): u128 shift-register BitWriter/BitReader, Slicing-by-8 CRC-32C, QLZ_LUT, O(1)-reset workspace.</text>
+    <text x="28" y="514" font-size="11" fill="#64748b">Repro: python3 -I -B scripts/gen_plates.py --generate --bin target/release/chimp-ts-micro --samples 32768 --block-capacity 256 --iterations 5</text>
+  </g>
+</svg>
